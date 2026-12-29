@@ -1,0 +1,55 @@
+{
+  "name": "@hivra/drive",
+  "version": "0.1.0",
+  "description": "Standalone zero-dependency open-source shared drive for humans and AI agents with native POSIX sync, deterministic multi-agent auto-merge, self-hosted sync server, and stdio MCP.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "README.md",
+    "LICENSE"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ashneil12/hivra-drive.git"
+  },
+  "homepage": "https://github.com/ashneil12/hivra-drive#readme",
+  "bugs": {
+    "url": "https://github.com/ashneil12/hivra-drive/issues"
+  },
+  "keywords": [
+    "hivra",
+    "drive",
+    "ai-agents",
+    "mcp",
+    "sync",
+    "auto-merge",
+    "self-hosted"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "bin": {
+    "hivra-drive": "./bin/hivra-drive.mjs"
+  },
+  "exports": {
+    ".": "./src/index.mjs",
+    "./agent-registry": "./src/agent-registry.mjs",
+    "./skill-content": "./src/skill-content.mjs",
+    "./secret-guard": "./src/secret-guard.mjs",
+    "./secret-scanner": "./src/secret-scanner.mjs",
+    "./path-safety": "./src/path-safety.mjs",
+    "./auto-merge": "./src/auto-merge.mjs",
+    "./e2ee": "./src/e2ee.mjs",
+    "./remotes": "./src/remotes/index.mjs",
+    "./server": "./src/server.mjs",
+    "./mcp": "./src/mcp.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  }
+}
