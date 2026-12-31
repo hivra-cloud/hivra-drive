@@ -12,6 +12,8 @@ import {
   CANONICAL_AGENT_IDS,
   getCanonicalAgentDefinitions,
   isEphemeralBinPath,
+  isExecutableOnPath,
+  isTempDirPath,
   linkDriveAgents,
   listMountedDrivesReadOnly,
   resolveAgentTarget,
@@ -2216,13 +2218,145 @@ test("Slice D10: Canonical 23-agent registry has exact 4-format breakdown, alias
 
   assert.equal(isEphemeralBinPath("/var/cache/npm/_npx/abcd1234/node_modules/.bin/hivra-drive"), true);
   assert.equal(isEphemeralBinPath("/private/var/folders/AppTranslocation/abc/hivra"), true);
+  assert.equal(isEphemeralBinPath("/var/folders/xfs-a1b2c3/dlx-9988/hivra-drive"), true);
+  assert.equal(isEphemeralBinPath("/opt/user/.yarn/berry/cache/hivra-drive.zip/hivra-drive"), true);
   assert.equal(isEphemeralBinPath("/usr/local/bin/hivra-drive"), false);
+
+  // P1-2: isTempDirPath recognizes /tmp & macOS symlinked temp roots even when TMPDIR differs, plus .. traversal & win32 casing
+  const origTmpdir = process.env.TMPDIR;
+  process.env.TMPDIR = "/var/tmp";
+  try {
+    assert.equal(isTempDirPath("/tmp/hivra-drive/bin/hivra-drive.mjs", "linux"), true);
+    assert.equal(isTempDirPath(path.posix.join("/private", "tmp", "hivra-drive/bin/hivra-drive.mjs"), "darwin"), true);
+    assert.equal(isTempDirPath("/opt/work/../../tmp/hivra-drive/bin/hivra-drive.mjs", "linux"), true);
+    assert.equal(isTempDirPath("/opt/hivra-drive/bin/hivra-drive.mjs", "linux"), false);
+  } finally {
+    if (origTmpdir === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = origTmpdir;
+  }
+  assert.equal(
+    isTempDirPath(os.tmpdir().toUpperCase() + "\\hivra-drive\\bin\\hivra-drive.mjs", "win32"),
+    true,
+  );
 
   const npxEntry = resolveStandaloneDriveMcpEntry({
     env: { PATH: "/nonexistent-bin-dir-for-test" },
     binPath: "/var/cache/npm/_npx/abcd/node_modules/.bin/hivra-drive",
   });
   assert.deepEqual(npxEntry, { command: "npx", args: ["-y", "@hivra/drive", "mcp"] });
+
+  // Non-ephemeral local file binPath resolves directly to `node <absBinPath> mcp` when not on PATH
+  const localCloneEntry = resolveStandaloneDriveMcpEntry({
+    env: { PATH: "/nonexistent-bin-dir-for-test" },
+    binPath: process.execPath,
+  });
+  assert.deepEqual(localCloneEntry, { command: "node", args: [process.execPath, "mcp"] });
+
+  // Fresh git clone inside os.tmpdir() (e.g. /tmp/hivra-drive) must wire `node <absBinPath> mcp`
+  // instead of falling back to unpublished `npx -y @hivra/drive mcp`, while flagging tempCloneNotice
+  const tmpCloneDir = makeD10TmpDir("hivra-drive-tmp-clone-");
+  const tmpHomeDir = makeD10TmpDir("hivra-drive-tmp-home-");
+  try {
+    const tmpBinDir = path.join(tmpCloneDir, "bin");
+    fs.mkdirSync(tmpBinDir, { recursive: true });
+    const tmpBin = path.join(tmpBinDir, "hivra-drive.mjs");
+    fs.writeFileSync(tmpBin, "#!/usr/bin/env node\n", { mode: 0o755 });
+
+    assert.equal(isEphemeralBinPath(tmpBin), false);
+    assert.equal(isTempDirPath(tmpBin), true);
+    const tmpCloneEntry = resolveStandaloneDriveMcpEntry({
+      env: { PATH: "/nonexistent-bin-dir-for-test" },
+      binPath: tmpBin,
+    });
+    assert.deepEqual(tmpCloneEntry, { command: "node", args: [tmpBin, "mcp"] });
+
+    fs.mkdirSync(path.join(tmpHomeDir, ".claude"), { recursive: true });
+    fs.writeFileSync(path.join(tmpHomeDir, ".claude.json"), JSON.stringify({ mcpServers: {} }), "utf8");
+    const tmpLinkRes = linkDriveAgents({
+      target: "claude-code",
+      homeDir: tmpHomeDir,
+      env: { HOME: tmpHomeDir, PATH: "/nonexistent-bin-dir-for-test" },
+      standaloneBinPath: tmpBin,
+    });
+    assert.deepEqual(tmpLinkRes.mcpEntry, { command: "node", args: [tmpBin, "mcp"] });
+    assert.match(tmpLinkRes.tempCloneNotice || "", /temporary directory/i);
+    assert.match(tmpLinkRes.tempCloneNotice || "", /npm install -g \./);
+    const tmpClaudeDoc = JSON.parse(fs.readFileSync(path.join(tmpHomeDir, ".claude.json"), "utf8"));
+    assert.deepEqual(tmpClaudeDoc.mcpServers["hivra-drive"], { command: "node", args: [tmpBin, "mcp"] });
+
+    // P2: tempCloneNotice must NOT be emitted on --dry-run, empty $HOME (0 agents), skill-only, or linked_via_hivra_mcp
+    const dryTmpRes = linkDriveAgents({
+      target: "claude-code",
+      dryRun: true,
+      homeDir: tmpHomeDir,
+      env: { HOME: tmpHomeDir, PATH: "/nonexistent-bin-dir-for-test" },
+      standaloneBinPath: tmpBin,
+    });
+    assert.equal(dryTmpRes.tempCloneNotice, undefined);
+
+    const emptyHome = makeD10TmpDir("hivra-drive-empty-home-");
+    const aiderHome = makeD10TmpDir("hivra-drive-aider-home-");
+    const dedupeHome = makeD10TmpDir("hivra-drive-dedupe-home-");
+    const nonTmpLinkDir = fs.mkdtempSync(path.join(path.dirname(fileURLToPath(import.meta.url)), ".tmp-path-guard-"));
+    try {
+      const emptyRes = linkDriveAgents({
+        target: "all",
+        homeDir: emptyHome,
+        env: { HOME: emptyHome, PATH: "/nonexistent-bin-dir-for-test" },
+        standaloneBinPath: tmpBin,
+      });
+      assert.equal(emptyRes.tempCloneNotice, undefined);
+
+      const aiderRes = linkDriveAgents({
+        target: "aider",
+        homeDir: aiderHome,
+        env: { HOME: aiderHome, PATH: "/nonexistent-bin-dir-for-test" },
+        standaloneBinPath: tmpBin,
+      });
+      assert.equal(aiderRes.tempCloneNotice, undefined);
+
+      fs.mkdirSync(path.join(dedupeHome, ".claude"), { recursive: true });
+      fs.writeFileSync(
+        path.join(dedupeHome, ".claude.json"),
+        JSON.stringify({ mcpServers: { hivra: { command: "hivra", args: ["mcp"] } } }),
+        "utf8",
+      );
+      const dedupeRes = linkDriveAgents({
+        target: "claude-code",
+        mode: "cli",
+        homeDir: dedupeHome,
+        env: { HOME: dedupeHome, PATH: "/nonexistent-bin-dir-for-test" },
+        cliBinPath: tmpBin,
+      });
+      assert.equal(dedupeRes.results[0].status, "linked_via_hivra_mcp");
+      assert.equal(dedupeRes.tempCloneNotice, undefined);
+
+      // P1-1 & P1-2: symlink outside /tmp pointing into /tmp must be caught by isTempDirPath AND rejected by isExecutableOnPath
+      const tmpPathBin = path.join(tmpBinDir, "hivra-drive");
+      fs.writeFileSync(tmpPathBin, "#!/usr/bin/env node\n", { mode: 0o755 });
+      assert.equal(isExecutableOnPath("hivra-drive", { PATH: tmpBinDir }), null);
+
+      const nonTmpSymlink = path.join(nonTmpLinkDir, "hivra-drive");
+      fs.symlinkSync(tmpBin, nonTmpSymlink);
+      assert.equal(isTempDirPath(nonTmpSymlink), true);
+      assert.equal(isExecutableOnPath("hivra-drive", { PATH: nonTmpLinkDir }), null);
+    } finally {
+      fs.rmSync(emptyHome, { recursive: true, force: true });
+      fs.rmSync(aiderHome, { recursive: true, force: true });
+      fs.rmSync(dedupeHome, { recursive: true, force: true });
+      fs.rmSync(nonTmpLinkDir, { recursive: true, force: true });
+    }
+  } finally {
+    fs.rmSync(tmpCloneDir, { recursive: true, force: true });
+    fs.rmSync(tmpHomeDir, { recursive: true, force: true });
+  }
+
+  // Directory binPath must not be accepted as an executable file
+  const dirEntry = resolveStandaloneDriveMcpEntry({
+    env: { PATH: "/nonexistent-bin-dir-for-test" },
+    binPath: path.dirname(process.execPath),
+  });
+  assert.deepEqual(dirEntry, { command: "npx", args: ["-y", "@hivra/drive", "mcp"] });
 
   assert.equal(validateTomlText('[mcp_servers.other]\ncommand = "echo"\nargs = ["ok"]\n').valid, true);
   assert.equal(validateTomlText('[mcp_servers.broken\ncommand = "ok"\n').valid, false);
@@ -2331,10 +2465,13 @@ test("Slice D10: 6-agent isolated $HOME fixture + cross-folder /tmp/unrelated-ap
     assert.equal(fs.readFileSync(continueHivraPath, "utf8"), continueHivraOriginal);
     assert.ok(fs.existsSync(path.join(homeDir, ".continue", "mcpServers", "hivra-drive.json")));
 
+    const expectedMcp = isEphemeralBinPath(D10_STANDALONE_BIN)
+      ? { command: "npx", args: ["-y", "@hivra/drive", "mcp"] }
+      : { command: "node", args: [D10_STANDALONE_BIN, "mcp"] };
     assert.ok(byId["claude-code"].backupPath && fs.existsSync(byId["claude-code"].backupPath));
     const claudeDoc = JSON.parse(fs.readFileSync(claudeJsonPath, "utf8"));
     assert.ok(claudeDoc.mcpServers["other-mcp"]);
-    assert.deepEqual(claudeDoc.mcpServers["hivra-drive"], { command: "npx", args: ["-y", "@hivra/drive", "mcp"] });
+    assert.deepEqual(claudeDoc.mcpServers["hivra-drive"], expectedMcp);
     assert.ok(!fs.readFileSync(claudeJsonPath, "utf8").includes("_npx"));
 
     assert.ok(byId.codex.backupPath && fs.existsSync(byId.codex.backupPath));
@@ -2348,7 +2485,7 @@ test("Slice D10: 6-agent isolated $HOME fixture + cross-folder /tmp/unrelated-ap
     assert.ok(opencodeDoc.mcp.other);
     assert.deepEqual(opencodeDoc.mcp["hivra-drive"], {
       type: "local",
-      command: ["npx", "-y", "@hivra/drive", "mcp"],
+      command: [expectedMcp.command, ...expectedMcp.args],
       enabled: true,
     });
 
@@ -2816,4 +2953,29 @@ test("Slice D10 Stage 2 (@theo P1-1, P1-2 & P2): TOML line-boundary marker safet
   } finally {
     fs.rmSync(homeDir, { recursive: true, force: true });
   }
+});
+
+test("Wave 1A CLI UX regressions (#1652): standalone --version, -v, --help prefix, and sandbox new hint", async () => {
+  const chunks = [];
+  const stdout = { write: (s) => chunks.push(String(s)) };
+  const stderr = { write: () => {} };
+
+  const codeVer = await runStandaloneDriveCli(["--version"], { stdout, stderr, commandPrefix: "hivra-drive" });
+  assert.equal(codeVer, 0);
+  assert.match(chunks.join(""), /^hivra-drive v\d+\.\d+\.\d+/);
+
+  chunks.length = 0;
+  const codeVerJson = await runStandaloneDriveCli(["-v", "--json"], { stdout, stderr, commandPrefix: "hivra-drive" });
+  assert.equal(codeVerJson, 0);
+  const parsedVer = JSON.parse(chunks.join(""));
+  assert.equal(parsedVer.ok, true);
+  assert.equal(parsedVer.data.name, "hivra-drive");
+  assert.match(parsedVer.data.version, /^\d+\.\d+\.\d+/);
+
+  chunks.length = 0;
+  const codeHelp = await runStandaloneDriveCli(["--help"], { stdout, stderr, commandPrefix: "hivra-drive" });
+  assert.equal(codeHelp, 0);
+  const helpOut = chunks.join("");
+  assert.ok(helpOut.includes("hivra-drive init"), "Standalone --help should print hivra-drive prefix");
+  assert.ok(!helpOut.includes("hivra drive init"), "Standalone --help should not leak hivra drive prefix");
 });

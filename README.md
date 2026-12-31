@@ -4,33 +4,45 @@ Open-source, self-hostable shared drive for you and all your AI agents.
 
 Start a project in Claude Code and finish it in Codex, OpenCode, Cursor, Windsurf, Cline, or Gemini CLI. Share `AGENTS.md`, `CLAUDE.md`, `instructions/`, `skills/`, `memory/`, `docs/`, and `projects/` across laptops, servers, isolated cloud sandboxes, and teams with deterministic concurrent-edit auto-merge and zero lock-in.
 
+<p align="center">
+  <img src="docs/assets/demo.gif" alt="Hivra Drive CLI quickstart demo" width="860" />
+  <br />
+  <sub>Real CLI execution: <code>hivra-drive init --link</code> (4 agents linked), concurrent <code>claude-code</code> + <code>codex</code> writes auto-merged via <code>markdown-section-3way</code>, <code>read</code>, <code>search</code>, and revision <code>history</code>.</sub>
+</p>
+
 Run Hivra Drive free locally or self-hosted with zero account required, or connect Hivra Cloud (`https://hivra.cloud`) for hosted encrypted sync, web explorer, and isolated cloud sandboxes.
 
 Repository: https://github.com/ashneil12/hivra-drive (see `LICENSE` in this repository).
 
-## 30-Second Quickstart (1-Command Auto-Linking)
+## 60-Second Quick Start (Fresh Clone, Zero Dependencies)
 
-Hivra Drive works standalone and is also built directly into the Hivra CLI and desktop app. One command creates your drive and automatically connects all detected coding agents (Claude Code, Codex, OpenCode, Cursor, Windsurf, Cline, Gemini CLI, and 15+ more - 23 coding agents total) with automatic `.bak` backups and cross-folder discovery skills:
+Requires Node.js `>= 20.0.0`. Zero runtime or dev dependencies.
 
-1. **Standalone CLI & MCP (`@hivra/drive`, Node >= 20, zero dependencies):**
-   ```bash
-   npx -y @hivra/drive init my-workspace --link
-   ```
-   Or link any newly installed coding agents later:
-   ```bash
-   npx -y @hivra/drive link
-   ```
-   Or install globally to use the `hivra-drive` command directly:
-   ```bash
-   npm install -g @hivra/drive
-   hivra-drive init my-workspace --link
-   ```
-2. **Built into the Hivra CLI (`https://github.com/ashneil12/hivra`):**
-   ```bash
-   hivra drive init my-workspace --link
-   ```
-3. **Built into the Hivra Desktop App:**
-   Enable Hivra Drive and link all detected coding agents in one click inside Hivra for macOS, Windows, and Linux.
+```bash
+git clone https://github.com/ashneil12/hivra-drive.git
+cd hivra-drive
+
+# Option A: run directly from the checkout
+node bin/hivra-drive.mjs init my-workspace --link
+
+# Option B: install the `hivra-drive` command globally from source
+npm install -g .
+hivra-drive init my-workspace --link
+```
+
+Try a quick local write, search, and history check right after `init` (if you used Option A, substitute `node bin/hivra-drive.mjs` for `hivra-drive`):
+
+```bash
+hivra-drive write docs/welcome.md $'# Shared Notes\nHello from Hivra Drive.\n' --drive my-workspace
+hivra-drive search "Hello" --drive my-workspace
+hivra-drive history docs/welcome.md --drive my-workspace
+hivra-drive status my-workspace
+```
+
+You can also use Hivra Drive from:
+
+- **Hivra CLI (when Hivra Drive is bundled):** `hivra drive init my-workspace --link`
+- **Hivra Desktop App:** Enable Hivra Drive and link all detected coding agents in one click.
 
 Running `init` creates a real local POSIX folder at `~/HivraDrive/my-workspace` with the canonical cross-agent layout:
 
@@ -42,20 +54,21 @@ All sync state, immutable revision history, blobs, and keys stay outside the mou
 
 ## Automatic 23-Agent Linking & Cross-Folder Discovery
 
-Running `npx -y @hivra/drive link` (or `hivra-drive init my-workspace --link`):
+Running `hivra-drive link` (or `node bin/hivra-drive.mjs init my-workspace --link`):
 
 - Detects all 23 supported coding agents across all 4 config formats (Claude Code, Claude Desktop, Codex, OpenCode, Cursor, Windsurf, Antigravity, Gemini CLI, T3 Code, Devin, Kiro, Factory Droid, Amp, Cline, Roo Code, Continue, Copilot CLI, Grok CLI, Pi, Hermes, Zed, Aider, OpenHands).
-- Writes non-destructive MCP configs with timestamped `.bak.<epochMs>` backups, leaves all existing MCP servers untouched, and skips corrupt configs safely.
+- Writes working MCP configs pointing to `hivra-drive` on `PATH` (when installed with `npm install -g .`) or directly to `node <clone>/bin/hivra-drive.mjs mcp` (when run straight from a git clone).
+- Creates timestamped `.bak.<epochMs>` backups, leaves all existing MCP servers untouched, and skips corrupt configs safely.
 - Installs a lightweight cross-folder skill (`~/.agents/skills/hivra-drive/SKILL.md` plus native agent skill directories) and dynamically announces mounted drives in MCP `initialize.instructions` so agents opened in any unrelated repo know your Hivra Drive is available immediately.
 - Never edits your personal `~/.claude/CLAUDE.md` or `~/.codex/AGENTS.md`.
-- Reverses cleanly anytime with `npx -y @hivra/drive link --unlink`.
+- Reverses cleanly anytime with `hivra-drive link --unlink` (or `node bin/hivra-drive.mjs link --unlink`).
 
 `hivra-drive mcp` exposes all 11 `hivra_drive_*` tools over stdio JSON-RPC (`hivra_drive_list`, `hivra_drive_read`, `hivra_drive_write`, `hivra_drive_search`, `hivra_drive_history`, `hivra_drive_restore`, `hivra_drive_move`, `hivra_drive_delete`, `hivra_drive_sync`, `hivra_drive_conflicts`, `hivra_drive_sandbox_token`).
 
 <details>
 <summary>Manual MCP configuration (fallback for unlisted editors)</summary>
 
-If you use a custom MCP client not in the 23-agent auto-linker, add the stdio MCP entry below.
+If you use a custom MCP client not in the 23-agent auto-linker, add the stdio MCP entry below (after running `npm install -g .`; or replace `"hivra-drive"` + `["mcp"]` with `"node"` + `["/absolute/path/to/hivra-drive/bin/hivra-drive.mjs", "mcp"]`).
 
 **JSON (`mcpServers` format - Claude Code, Cursor, Windsurf, Cline, Gemini CLI, etc.):**
 
@@ -63,8 +76,8 @@ If you use a custom MCP client not in the 23-agent auto-linker, add the stdio MC
 {
   "mcpServers": {
     "hivra-drive": {
-      "command": "npx",
-      "args": ["-y", "@hivra/drive", "mcp"]
+      "command": "hivra-drive",
+      "args": ["mcp"]
     }
   }
 }
@@ -77,7 +90,7 @@ If you use a custom MCP client not in the 23-agent auto-linker, add the stdio MC
   "mcp": {
     "hivra-drive": {
       "type": "local",
-      "command": ["npx", "-y", "@hivra/drive", "mcp"],
+      "command": ["hivra-drive", "mcp"],
       "enabled": true
     }
   }
@@ -88,11 +101,11 @@ If you use a custom MCP client not in the 23-agent auto-linker, add the stdio MC
 
 ```toml
 [mcp_servers.hivra_drive]
-command = "npx"
-args = ["-y", "@hivra/drive", "mcp"]
+command = "hivra-drive"
+args = ["mcp"]
 ```
 
-If you installed `@hivra/drive` globally, you can replace `"npx"` + `["-y", "@hivra/drive", "mcp"]` with `"hivra-drive"` + `["mcp"]`. If you use `@hivra/cli`, `hivra mcp` already includes all 11 Drive tools.
+If you use the full Hivra CLI from `https://github.com/ashneil12/hivra` (when Hivra Drive is bundled), `hivra mcp` already includes all 11 Drive tools.
 
 </details>
 

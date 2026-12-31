@@ -804,22 +804,60 @@ function stripTrailingSlashes(value) {
   return value.slice(0, end);
 }
 
+function normalizeComparablePath(value, platform = process.platform) {
+  const slashes = stripTrailingSlashes(String(value || "").replace(/\\/g, "/"));
+  return platform === "win32" ? slashes.toLowerCase() : slashes;
+}
+
+export function isTempDirPath(binPath, platform = process.platform) {
+  if (!binPath || typeof binPath !== "string") return false;
+  const pathMod = platform === "win32" ? path.win32 : path.posix;
+  const resolved = platform === process.platform ? path.resolve(binPath) : pathMod.resolve(binPath);
+  const candidates = new Set([normalizeComparablePath(resolved, platform)]);
+  if (platform === process.platform) {
+    try {
+      candidates.add(normalizeComparablePath(fs.realpathSync(resolved), platform));
+    } catch {}
+  }
+
+  const rawRoots = [os.tmpdir()];
+  if (platform !== "win32") {
+    rawRoots.push(
+      "/tmp",
+      path.posix.join("/private", "tmp"),
+      "/var/tmp",
+      path.posix.join("/private", "var", "tmp"),
+    );
+  }
+  const tmpRoots = new Set();
+  for (const root of rawRoots) {
+    if (!root) continue;
+    const norm = normalizeComparablePath(root, platform);
+    if (norm) tmpRoots.add(norm);
+    if (platform === process.platform) {
+      try {
+        const real = normalizeComparablePath(fs.realpathSync(root), platform);
+        if (real) tmpRoots.add(real);
+      } catch {}
+    }
+  }
+
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    for (const tmpNorm of tmpRoots) {
+      if (candidate === tmpNorm || candidate.startsWith(`${tmpNorm}/`)) return true;
+    }
+  }
+  return false;
+}
+
 export function isEphemeralBinPath(binPath) {
   if (!binPath || typeof binPath !== "string") return true;
-  const normalized = binPath.replace(/\\/g, "/");
-  if (normalized.includes("/_npx/") || normalized.includes("/.npm/_npx/")) return true;
-  if (normalized.includes("/pnpm/dlx/") || normalized.includes("/.bun/install/cache/")) return true;
-  if (normalized.includes("/AppTranslocation/")) return true;
-  const tmpRoots = new Set();
-  const rawTmp = stripTrailingSlashes(os.tmpdir().replace(/\\/g, "/"));
-  if (rawTmp) tmpRoots.add(rawTmp);
-  try {
-    const realTmp = stripTrailingSlashes(fs.realpathSync(os.tmpdir()).replace(/\\/g, "/"));
-    if (realTmp) tmpRoots.add(realTmp);
-  } catch {}
-  for (const tmpNorm of tmpRoots) {
-    if (normalized === tmpNorm || normalized.startsWith(`${tmpNorm}/`)) return true;
-  }
+  const lower = binPath.replace(/\\/g, "/").toLowerCase();
+  if (lower.includes("/_npx/") || lower.includes("/.npm/_npx/")) return true;
+  if (lower.includes("/pnpm/dlx/") || lower.includes("/.bun/install/cache/")) return true;
+  if (lower.includes("/.yarn/berry/cache/") || (lower.includes("/xfs-") && lower.includes("/dlx-"))) return true;
+  if (lower.includes("/apptranslocation/")) return true;
   return false;
 }
 
@@ -839,7 +877,14 @@ export function isExecutableOnPath(binName, env = process.env, platform = proces
         try {
           real = fs.realpathSync(full);
         } catch {}
-        if (isEphemeralBinPath(full) || isEphemeralBinPath(real)) continue;
+        if (
+          isEphemeralBinPath(full) ||
+          isEphemeralBinPath(real) ||
+          isTempDirPath(full, platform) ||
+          isTempDirPath(real, platform)
+        ) {
+          continue;
+        }
         return full;
       } catch {}
     }
@@ -855,6 +900,18 @@ export function resolveStandaloneDriveMcpEntry({
   const onPath = isExecutableOnPath("hivra-drive", env, platform);
   if (onPath && (!binPath || !isEphemeralBinPath(binPath))) {
     return { command: "hivra-drive", args: ["mcp"] };
+  }
+  if (binPath && typeof binPath === "string") {
+    const abs = path.resolve(binPath);
+    if (!isEphemeralBinPath(abs)) {
+      try {
+        const real = fs.realpathSync(abs);
+        const st = fs.statSync(real);
+        if (st.isFile() && !isEphemeralBinPath(real)) {
+          return { command: "node", args: [abs, "mcp"] };
+        }
+      } catch {}
+    }
   }
   return { command: "npx", args: ["-y", "@hivra/drive", "mcp"] };
 }
@@ -1639,6 +1696,23 @@ export function linkDriveAgents({
     (mode === "cli"
       ? resolveCliDriveMcpEntry({ env, platform, cliBinPath })
       : resolveStandaloneDriveMcpEntry({ env, platform, binPath: standaloneBinPath }));
+  const linkedScriptPath =
+    entry?.command === "node" && Array.isArray(entry.args) && typeof entry.args[0] === "string"
+      ? entry.args[0]
+      : null;
+  const candidateTempCloneNotice =
+    linkedScriptPath && isTempDirPath(linkedScriptPath, platform)
+      ? `Linked MCP points to a temporary directory (${linkedScriptPath}). Move the clone to a permanent folder or run \`npm install -g . && ${mode === "cli" ? "hivra drive link" : "hivra-drive link"}\` so MCP survives reboot.`
+      : null;
+  const shouldEmitTempCloneNotice = (list) =>
+    !dryRun &&
+    Boolean(candidateTempCloneNotice) &&
+    list.some(
+      (r) =>
+        r &&
+        r.format !== "skill-only" &&
+        (r.status === "linked" || r.status === "already_linked"),
+    );
   const dedupeWithFullHivraMcp = mode === "cli" && !dedicatedMcp;
 
   const universalSkillPath = getUniversalDriveSkillPath(homeDir);
@@ -1665,6 +1739,7 @@ export function linkDriveAgents({
         : dryRun
           ? "would_install"
           : "installed";
+    const tempCloneNotice = shouldEmitTempCloneNotice(results) ? candidateTempCloneNotice : null;
     return {
       target: "all",
       dryRun,
@@ -1672,6 +1747,7 @@ export function linkDriveAgents({
       universalSkillPath,
       universalSkillStatus,
       mcpEntry: entry,
+      ...(tempCloneNotice ? { tempCloneNotice } : {}),
       results,
     };
   }
@@ -1695,6 +1771,7 @@ export function linkDriveAgents({
       : dryRun
         ? "would_install"
         : "installed";
+  const tempCloneNotice = shouldEmitTempCloneNotice([result]) ? candidateTempCloneNotice : null;
   return {
     target: String(target).trim().toLowerCase(),
     resolvedTarget,
@@ -1703,6 +1780,7 @@ export function linkDriveAgents({
     universalSkillPath,
     universalSkillStatus,
     mcpEntry: entry,
+    ...(tempCloneNotice ? { tempCloneNotice } : {}),
     results: [result],
   };
 }
@@ -1781,7 +1859,7 @@ export function inspectDriveAgentLinks({
   const unlinkedDetectedAgents = detected.filter((a) => !a.configured).map((a) => a.id);
   const universalSkillPath = getUniversalDriveSkillPath(homeDir);
   const skillInstalled = fs.existsSync(universalSkillPath);
-  const linkCmd = commandPrefix === "drive" ? "hivra drive link" : "npx -y @hivra/drive link";
+  const linkCmd = commandPrefix === "drive" ? "hivra drive link" : "hivra-drive link";
   const nextCommand = unlinkedDetectedAgents.length > 0 || !skillInstalled ? linkCmd : null;
   return {
     detectedAgents: detected.map((a) => a.id),
