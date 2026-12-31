@@ -6,6 +6,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
+import { fileURLToPath } from "node:url";
 
 import {
   detectCanonicalAgents,
@@ -92,6 +93,7 @@ export const DRIVE_HELP_TEXT = [
 const BOOL_FLAGS = new Set([
   "json",
   "help",
+  "version",
   "regex",
   "e2ee",
   "no-e2ee",
@@ -248,6 +250,21 @@ function createDefaultPromptFn(stdin, stdout) {
     });
 }
 
+function readDrivePackageVersion() {
+  try {
+    const pkgPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "package.json");
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+    if (typeof pkg?.version === "string" && pkg.version.trim()) return pkg.version.trim();
+  } catch {}
+  return "0.1.0";
+}
+
+function formatDriveHelpText(commandPrefix) {
+  const cliLabel = commandPrefix === "hivra-drive" ? "hivra-drive" : "hivra drive";
+  if (cliLabel === "hivra drive") return DRIVE_HELP_TEXT;
+  return DRIVE_HELP_TEXT.replaceAll("hivra drive", cliLabel);
+}
+
 export function parseDriveArgs(argv) {
   const positionals = [];
   const flags = {};
@@ -255,6 +272,10 @@ export function parseDriveArgs(argv) {
     const tok = argv[i];
     if (tok === "-h") {
       flags.help = true;
+      continue;
+    }
+    if (tok === "-v") {
+      flags.version = true;
       continue;
     }
     if (tok.startsWith("--")) {
@@ -310,10 +331,21 @@ export async function runStandaloneDriveCli(
   const { positionals, flags } = parseDriveArgs(argv);
   const sub = positionals[0] || "help";
   const json = Boolean(flags.json);
+  const cliLabel = commandPrefix === "hivra-drive" ? "hivra-drive" : "hivra drive";
   const ctx = { configRoot, homeDir, env, cwd };
 
+  if (flags.version || sub === "version" || sub === "--version") {
+    const version = readDrivePackageVersion();
+    writeEnvelope(stdout, `${commandPrefix}.version`, { name: cliLabel, version }, {
+      json,
+      scrubFn,
+      humanLines: [`${cliLabel} v${version}`],
+    });
+    return DRIVE_EXIT_CODES.OK;
+  }
+
   if (flags.help || sub === "help" || sub === "--help") {
-    stdout.write(`${DRIVE_HELP_TEXT}\n`);
+    stdout.write(`${formatDriveHelpText(commandPrefix)}\n`);
     return DRIVE_EXIT_CODES.OK;
   }
 
@@ -433,7 +465,7 @@ export async function runStandaloneDriveCli(
           env,
           mode: "hivra-drive",
         }).filter((a) => a.detected);
-        const defaultLinkCmd = commandPrefix === "hivra-drive" ? "npx -y @hivra/drive link" : "hivra drive link";
+        const defaultLinkCmd = commandPrefix === "hivra-drive" ? "hivra-drive link" : "hivra drive link";
         const invokeLink = (opts) =>
           typeof linkHandler === "function"
             ? linkHandler(opts)
@@ -491,8 +523,8 @@ export async function runStandaloneDriveCli(
         const hivraCloudHintLines =
           finalData.remote === "hivra-cloud"
             ? finalData.remoteInfo?.authConfigured
-              ? [`  Cloud:   Run \`hivra drive sync ${finalData.slug}\` or attach to isolated cloud sandboxes with \`hivra sandbox create --drive ${finalData.slug}\`.`]
-              : [`  Cloud:   Run \`hivra login\` before syncing (and optionally attach to isolated cloud sandboxes with \`hivra sandbox create --drive ${finalData.slug}\`).`]
+              ? [`  Cloud:   Run \`${cliLabel} sync ${finalData.slug}\` or attach to isolated cloud sandboxes with \`hivra sandbox new --drive ${finalData.slug}\`.`]
+              : [`  Cloud:   Run \`hivra login\` before syncing (and optionally attach to isolated cloud sandboxes with \`hivra sandbox new --drive ${finalData.slug}\`).`]
             : [];
         const linkSummaryLines = linkResult
           ? [
@@ -504,14 +536,15 @@ export async function runStandaloneDriveCli(
                     (r) =>
                       `  - ${r.name || r.target}: ${r.status}${r.skillPath ? ` (skill: ${r.skillPath})` : ""}${r.backupPath ? ` (backup: ${r.backupPath})` : ""}`,
                   )),
+              ...(linkResult.tempCloneNotice ? [`  Note: ${linkResult.tempCloneNotice}`] : []),
               "Done - open Claude Code, Codex, or OpenCode in any folder and ask it to check your Hivra Drive.",
             ]
           : [
               "",
               "Next steps:",
               `  1. Auto-link all detected coding agents:  ${defaultLinkCmd}`,
-              `  2. Check live sync & actor history anytime:  hivra drive status ${finalData.slug}`,
-              `  3. Connect Hivra Cloud (Recommended) or any BYO remote (S3/R2/SFTP/NAS/WebDAV/rclone):  hivra drive connect ${finalData.slug}`,
+              `  2. Check live sync & actor history anytime:  ${cliLabel} status ${finalData.slug}`,
+              `  3. Connect Hivra Cloud (Recommended) or any BYO remote (S3/R2/SFTP/NAS/WebDAV/rclone):  ${cliLabel} connect ${finalData.slug}`,
             ];
         const humanLines = [
           `Created Hivra Drive "${finalData.slug}" (local-first, zero kernel extensions)`,
@@ -582,6 +615,9 @@ export async function runStandaloneDriveCli(
             }
           }
           if (!unlink && !dryRun) {
+            if (data.tempCloneNotice) {
+              humanLines.push(`Note: ${data.tempCloneNotice}`);
+            }
             humanLines.push(
               "Done - open Claude Code, Codex, or OpenCode in any folder and ask it to check your Hivra Drive.",
             );
@@ -713,10 +749,10 @@ export async function runStandaloneDriveCli(
             status: 400,
             exitCode: DRIVE_EXIT_CODES.VALIDATION,
             message:
-              `Interactive picker requires a TTY. Pass a remote URI directly (for example: hivra drive remote set hivra-cloud --drive ${remoteInfo.slug}) or pass --list to view all 5 remote options.`,
+              `Interactive picker requires a TTY. Pass a remote URI directly (for example: ${cliLabel} remote set hivra-cloud --drive ${remoteInfo.slug}) or pass --list to view all 5 remote options.`,
             details: {
               choices: REMOTE_PROVIDER_CATALOG,
-              nextCommand: `hivra drive remote set hivra-cloud --drive ${remoteInfo.slug}`,
+              nextCommand: `${cliLabel} remote set hivra-cloud --drive ${remoteInfo.slug}`,
             },
           });
         }
@@ -747,8 +783,8 @@ export async function runStandaloneDriveCli(
             `Connected "${data.slug}" -> ${data.remote} (${data.providerPreset}, ${data.concurrencyMode}, ${data.encryption})`,
             ...(data.remote === "hivra-cloud"
               ? data.authConfigured
-                ? [`Next step: run \`hivra drive sync ${data.slug}\` (or mount in isolated cloud sandboxes with \`hivra sandbox create --drive ${data.slug}\`).`]
-                : [`Next step: run \`hivra login\` before syncing (and optionally mount in isolated cloud sandboxes with \`hivra sandbox create --drive ${data.slug}\`).`]
+                ? [`Next step: run \`${cliLabel} sync ${data.slug}\` (or mount in isolated cloud sandboxes with \`hivra sandbox new --drive ${data.slug}\`).`]
+                : [`Next step: run \`hivra login\` before syncing (and optionally mount in isolated cloud sandboxes with \`hivra sandbox new --drive ${data.slug}\`).`]
               : []),
             ...(data.e2eeWarning ? [`Notice: ${data.e2eeWarning}`] : []),
           ],
@@ -845,8 +881,8 @@ export async function runStandaloneDriveCli(
             `Updated remote for "${data.slug}" -> ${data.remote} (${data.providerPreset}, ${data.concurrencyMode}, ${data.encryption})`,
             ...(data.remote === "hivra-cloud"
               ? data.authConfigured
-                ? [`Next step: run \`hivra drive sync ${data.slug}\` (or mount in isolated cloud sandboxes with \`hivra sandbox create --drive ${data.slug}\`).`]
-                : [`Next step: run \`hivra login\` before syncing (and optionally mount in isolated cloud sandboxes with \`hivra sandbox create --drive ${data.slug}\`).`]
+                ? [`Next step: run \`${cliLabel} sync ${data.slug}\` (or mount in isolated cloud sandboxes with \`hivra sandbox new --drive ${data.slug}\`).`]
+                : [`Next step: run \`hivra login\` before syncing (and optionally mount in isolated cloud sandboxes with \`hivra sandbox new --drive ${data.slug}\`).`]
               : []),
             ...(data.e2eeWarning ? [`Notice: ${data.e2eeWarning}`] : []),
           ],
