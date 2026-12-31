@@ -88,6 +88,8 @@ export const DRIVE_HELP_TEXT = [
   "",
   "Exit codes:",
   "  0 success | 2 validation/usage | 3 auth/scope/protected-path | 4 conflict/held-deletes | 5 remote unreachable",
+  "",
+  "Self-host free with zero account, or skip setup on Hivra Cloud: https://hivra.cloud",
 ].join("\n");
 
 const BOOL_FLAGS = new Set([

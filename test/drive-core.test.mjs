@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFile, execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -2972,10 +2972,65 @@ test("Wave 1A CLI UX regressions (#1652): standalone --version, -v, --help prefi
   assert.equal(parsedVer.data.name, "hivra-drive");
   assert.match(parsedVer.data.version, /^\d+\.\d+\.\d+/);
 
+  const errChunks = [];
+  const stderrCapture = { write: (s) => errChunks.push(String(s)) };
+  const expectedFraming =
+    "Self-host free with zero account, or skip setup on Hivra Cloud: https://hivra.cloud";
+
+  for (const helpArgs of [["--help"], ["-h"], ["help"], []]) {
+    chunks.length = 0;
+    errChunks.length = 0;
+    const codeHelp = await runStandaloneDriveCli(helpArgs, {
+      stdout,
+      stderr: stderrCapture,
+      commandPrefix: "hivra-drive",
+    });
+    assert.equal(codeHelp, 0);
+    assert.equal(errChunks.join(""), "");
+    const helpOut = chunks.join("");
+    assert.ok(helpOut.includes("hivra-drive init"), "Standalone --help should print hivra-drive prefix");
+    assert.ok(!helpOut.includes("hivra drive init"), "Standalone --help should not leak hivra drive prefix");
+    assert.ok(helpOut.includes(expectedFraming), "Standalone --help should include the 1-line https://hivra.cloud pointer");
+  }
+
   chunks.length = 0;
-  const codeHelp = await runStandaloneDriveCli(["--help"], { stdout, stderr, commandPrefix: "hivra-drive" });
-  assert.equal(codeHelp, 0);
-  const helpOut = chunks.join("");
-  assert.ok(helpOut.includes("hivra-drive init"), "Standalone --help should print hivra-drive prefix");
-  assert.ok(!helpOut.includes("hivra drive init"), "Standalone --help should not leak hivra drive prefix");
+  errChunks.length = 0;
+  const codeBundledHelp = await runStandaloneDriveCli(["--help"], {
+    stdout,
+    stderr: stderrCapture,
+    commandPrefix: "hivra drive",
+  });
+  assert.equal(codeBundledHelp, 0);
+  assert.equal(errChunks.join(""), "");
+  const bundledHelpOut = chunks.join("");
+  assert.ok(bundledHelpOut.includes("hivra drive init"), "Bundled --help should preserve hivra drive prefix");
+  assert.ok(bundledHelpOut.includes(expectedFraming), "Bundled --help should include the 1-line https://hivra.cloud pointer");
+});
+
+test("hivra-drive CLI EPIPE handling: closed stdout on --help exits 0 while closed stderr/stdout on failing commands stays exit 2", async () => {
+  const driveBin = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "hivra-drive.mjs");
+  const runClosed = (args, { closeStdout = false, closeStderr = false } = {}) =>
+    new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, ["--no-warnings", driveBin, ...args], {
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      if (closeStdout) child.stdout.destroy();
+      else child.stdout.resume();
+      if (closeStderr) child.stderr.destroy();
+      else child.stderr.resume();
+      child.on("error", reject);
+      child.on("close", (code, signal) => resolve({ code, signal }));
+    });
+
+  const helpClosed = await runClosed(["--help"], { closeStdout: true });
+  assert.deepEqual(helpClosed, { code: 0, signal: null });
+
+  const bogusClosedStderr = await runClosed(["bogus-cmd"], { closeStderr: true });
+  assert.deepEqual(bogusClosedStderr, { code: 2, signal: null });
+
+  const bogusClosedBoth = await runClosed(["bogus-cmd"], { closeStdout: true, closeStderr: true });
+  assert.deepEqual(bogusClosedBoth, { code: 2, signal: null });
+
+  const bogusJsonClosedBoth = await runClosed(["bogus-cmd", "--json"], { closeStdout: true, closeStderr: true });
+  assert.deepEqual(bogusJsonClosedBoth, { code: 2, signal: null });
 });

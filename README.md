@@ -206,3 +206,30 @@ npm test
 ```
 
 Requires Node.js `>= 20.0.0`. Zero runtime or dev dependencies.
+
+## Self-Host Free vs. Hivra Cloud
+
+| Path | Best for | Setup |
+| --- | --- | --- |
+| **Self-host free (this repo)** | Full local ownership on your own machine, server, or keys with zero Hivra account required | Clone this repo and run locally in under 60 seconds |
+| **1-click managed ([Hivra Cloud](https://hivra.cloud))** | Skipping infra, key wiring, and server maintenance while running the full Hivra stack together | Sign in at [hivra.cloud](https://hivra.cloud) for managed cloud computers, sandboxes, and hosted tools |
+
+## Hivra Open-Source Suite
+
+Every Hivra module works standalone with zero account required, or together inside the full control plane ([`ashneil12/hivra`](https://github.com/ashneil12/hivra)):
+
+| Repo | What it does |
+| --- | --- |
+| [`ashneil12/hivra`](https://github.com/ashneil12/hivra) | Self-hostable control plane, local-first CLI, desktop app, and full suite monorepo |
+| [`ashneil12/hivra-drive`](https://github.com/ashneil12/hivra-drive) **(this repo)** | Agent-native file drive, local sync, and MCP server |
+| [`ashneil12/hivra-memory`](https://github.com/ashneil12/hivra-memory) | Cross-agent persistent memory, local knowledge graph, and MCP bridge |
+| [`ashneil12/hivra-fleet`](https://github.com/ashneil12/hivra-fleet) | Spare-laptop Host Mode daemon, LAN/tailnet discovery, and NAT-friendly host connector |
+| [`ashneil12/hivra-sandbox`](https://github.com/ashneil12/hivra-sandbox) | Multi-provider isolated agent sandboxes, attestation verification, and audit chains |
+| [`ashneil12/hivra-vault`](https://github.com/ashneil12/hivra-vault) | Deterministic secret redaction, capability file broker, and SSRF-safe egress proxy |
+| [`ashneil12/hivra-mesh`](https://github.com/ashneil12/hivra-mesh) | Local multi-agent peer discovery, presence, wake queueing, and artifact relay |
+| [`ashneil12/hivra-beam`](https://github.com/ashneil12/hivra-beam) | Secret-safe workspace bundles, local-to-cloud session moves, and Go PTY daemon |
+| [`ashneil12/hivra-verify`](https://github.com/ashneil12/hivra-verify) | Machine-checkable goal contracts, diff audits, browser QA receipts, and failure ledgers |
+
+## License
+
+See [LICENSE](./LICENSE) for full license terms.
