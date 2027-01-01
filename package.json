@@ -15,11 +15,11 @@
   ],
   "repository": {
     "type": "git",
-    "url": "https://github.com/ashneil12/hivra-drive.git"
+    "url": "https://github.com/hivra-cloud/hivra-drive.git"
   },
-  "homepage": "https://github.com/ashneil12/hivra-drive#readme",
+  "homepage": "https://github.com/hivra-cloud/hivra-drive#readme",
   "bugs": {
-    "url": "https://github.com/ashneil12/hivra-drive/issues"
+    "url": "https://github.com/hivra-cloud/hivra-drive/issues"
   },
   "keywords": [
     "hivra",
