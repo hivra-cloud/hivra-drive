@@ -1311,7 +1311,7 @@ export async function runStandaloneDriveCli(
         throw toDriveError({
           code: "unknown_subcommand",
           status: 400,
-          message: `Unknown drive command "${sub}". Run \`hivra drive help\` for usage.`,
+          message: `Unknown drive command "${sub}". Run \`${cliLabel} help\` for usage.`,
         });
     }
   } catch (err) {

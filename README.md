@@ -1,8 +1,16 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/hero-light.png" />
+    <img src="docs/assets/hero-dark.png" alt="Hivra Drive: shared live folder for every coding agent" width="860" />
+  </picture>
+</p>
+
 # Hivra Drive
 
-Open-source, self-hostable shared drive for you and all your AI agents.
+Normal cloud drives were built for people. Hivra Drive gives your laptop and every AI coding agent one live folder.
 
-Start a project in Claude Code and finish it in Codex, OpenCode, Cursor, Windsurf, Cline, or Gemini CLI. Share `AGENTS.md`, `CLAUDE.md`, `instructions/`, `skills/`, `memory/`, `docs/`, and `projects/` across laptops, servers, isolated cloud sandboxes, and teams with deterministic concurrent-edit auto-merge and zero lock-in.
+Start a build in Claude Code, hand part of it to Codex, Cursor, OpenCode, or Gemini CLI, and let them edit the same workspace without trampling each other's files. Your `.env` files and private keys stay local on your machine, and full revision history lets you roll back a bad edit in one command.
 
 <p align="center">
   <img src="docs/assets/demo.gif" alt="Hivra Drive CLI quickstart demo" width="860" />
@@ -10,7 +18,7 @@ Start a project in Claude Code and finish it in Codex, OpenCode, Cursor, Windsur
   <sub>Real CLI execution: <code>hivra-drive init --link</code> (4 agents linked), concurrent <code>claude-code</code> + <code>codex</code> writes auto-merged via <code>markdown-section-3way</code>, <code>read</code>, <code>search</code>, and revision <code>history</code>.</sub>
 </p>
 
-Run Hivra Drive free locally or self-hosted with zero account required, or connect Hivra Cloud (`https://hivra.cloud`) for hosted encrypted sync, web explorer, and isolated cloud sandboxes.
+Run Hivra Drive free locally or self-hosted with zero account required, or connect Hivra Cloud (`https://hivra.cloud`) for hosted encrypted sync, web explorer, and cloud sandboxes.
 
 Repository: https://github.com/hivra-cloud/hivra-drive (see `LICENSE` in this repository).
 
@@ -134,7 +142,7 @@ Same local folder, auto-merge engine, and secret guardrails across every backend
 | Mode | Remote URI / Command | Notes |
 | --- | --- | --- |
 | **Local Only** | `local` (default) | `$0` forever, zero account required |
-| **Hivra Cloud** | `hivra-cloud` | Zero-config hosted sync, web explorer, and isolated cloud sandboxes (`https://hivra.cloud`) |
+| **Hivra Cloud** | `hivra-cloud` | Zero-config hosted sync, web explorer, and cloud sandboxes (`https://hivra.cloud`) |
 | **S3-Compatible** | `s3://`, `r2://`, `gcs://`, `b2://`, `minio://`, `tigris://`, `spaces://` | Pure Node AWS SigV4 with conditional writes (`If-None-Match` / `If-Match` CAS, no sidecar DB) |
 | **Self-Hosted Server** | `https://your-server:7420` | Connects to `hivra-drive serve` |
 | **Own Box / NAS** | `sftp://user@host/path`, `file:///mnt/nas/drive` | Zero-install SSH/SFTP or mounted SMB/NFS/NAS folder |
@@ -223,11 +231,11 @@ Every Hivra module works standalone with zero account required, or together insi
 | [`hivra-cloud/hivra`](https://github.com/hivra-cloud/hivra) | Self-hostable control plane, local-first CLI, desktop app, and full suite monorepo |
 | [`hivra-cloud/hivra-drive`](https://github.com/hivra-cloud/hivra-drive) **(this repo)** | Agent-native file drive, local sync, and MCP server |
 | [`hivra-cloud/hivra-memory`](https://github.com/hivra-cloud/hivra-memory) | Cross-agent persistent memory, local knowledge graph, and MCP bridge |
-| [`hivra-cloud/hivra-fleet`](https://github.com/hivra-cloud/hivra-fleet) | Spare-laptop Host Mode daemon, LAN/tailnet discovery, and NAT-friendly host connector |
+| [`hivra-cloud/hivra-fleet`](https://github.com/hivra-cloud/hivra-fleet) | Spare-laptop Host Mode service, LAN/tailnet discovery, and NAT-friendly host connector |
 | [`hivra-cloud/hivra-sandbox`](https://github.com/hivra-cloud/hivra-sandbox) | Multi-provider isolated agent sandboxes, attestation verification, and audit chains |
 | [`hivra-cloud/hivra-vault`](https://github.com/hivra-cloud/hivra-vault) | Deterministic secret redaction, capability file broker, and SSRF-safe egress proxy |
 | [`hivra-cloud/hivra-mesh`](https://github.com/hivra-cloud/hivra-mesh) | Local multi-agent peer discovery, presence, wake queueing, and artifact relay |
-| [`hivra-cloud/hivra-beam`](https://github.com/hivra-cloud/hivra-beam) | Secret-safe workspace bundles, local-to-cloud session moves, and Go PTY daemon |
+| [`hivra-cloud/hivra-beam`](https://github.com/hivra-cloud/hivra-beam) | Secret-safe workspace bundles, local-to-cloud session moves, and Go PTY session runner |
 | [`hivra-cloud/hivra-verify`](https://github.com/hivra-cloud/hivra-verify) | Machine-checkable goal contracts, diff audits, browser QA receipts, and failure ledgers |
 
 ## License

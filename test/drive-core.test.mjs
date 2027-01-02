@@ -3034,3 +3034,26 @@ test("hivra-drive CLI EPIPE handling: closed stdout on --help exits 0 while clos
   const bogusJsonClosedBoth = await runClosed(["bogus-cmd", "--json"], { closeStdout: true, closeStderr: true });
   assert.deepEqual(bogusJsonClosedBoth, { code: 2, signal: null });
 });
+
+test("toDriveError preserves plain-object message and unknown subcommands never print [object Object]", async () => {
+  const { toDriveError } = await import("../src/errors.mjs");
+  const err = toDriveError({ code: "unknown_subcommand", status: 400, message: "Bad subcommand" });
+  assert.equal(err.code, "unknown_subcommand");
+  assert.equal(err.message, "Bad subcommand");
+
+  const { spawnSync } = await import("node:child_process");
+  const binPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "hivra-drive.mjs");
+
+  const humanRes = spawnSync(process.execPath, [binPath, "nonexistent-subcommand"], { encoding: "utf8" });
+  assert.notEqual(humanRes.status, 0);
+  assert.doesNotMatch(humanRes.stderr, /\[object Object\]/);
+  assert.match(humanRes.stderr, /Unknown drive command "nonexistent-subcommand"\. Run `hivra-drive help` for usage\. \[unknown_subcommand\]/);
+
+  const jsonRes = spawnSync(process.execPath, [binPath, "nonexistent-subcommand", "--json"], { encoding: "utf8" });
+  assert.notEqual(jsonRes.status, 0);
+  const parsed = JSON.parse(jsonRes.stdout);
+  assert.equal(parsed.ok, false);
+  assert.equal(parsed.code, "unknown_subcommand");
+  assert.doesNotMatch(parsed.error, /\[object Object\]/);
+  assert.match(parsed.error, /hivra-drive help/);
+});
