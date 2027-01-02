@@ -9,7 +9,10 @@
  */
 
 import crypto from "node:crypto";
+import dns from "node:dns";
 import fs from "node:fs";
+import http from "node:http";
+import https from "node:https";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -220,7 +223,7 @@ export const REMOTE_PROVIDER_CATALOG = Object.freeze([
     isThirdPartyCloud: false,
     e2eeRecommended: false,
     examples: [
-      "hivra login && hivra drive remote set hivra-cloud",
+      "hivra-drive remote set hivra-cloud",
     ],
   },
   {
@@ -234,8 +237,8 @@ export const REMOTE_PROVIDER_CATALOG = Object.freeze([
     isThirdPartyCloud: true,
     e2eeRecommended: true,
     examples: [
-      "hivra drive remote set s3://<bucket>/<prefix> --e2ee",
-      "hivra drive remote set r2://<bucket>/<prefix> --endpoint https://<account>.r2.cloudflarestorage.com --e2ee",
+      "hivra-drive remote set s3://<bucket>/<prefix> --e2ee",
+      "hivra-drive remote set r2://<bucket>/<prefix> --endpoint https://<account>.r2.cloudflarestorage.com --e2ee",
     ],
   },
   {
@@ -243,15 +246,15 @@ export const REMOTE_PROVIDER_CATALOG = Object.freeze([
     id: "own-box",
     label: "Your Own Box / Server / NAS",
     recommended: false,
-    summary: "Self-hosted hivra-drive serve, SSH/SFTP box (zero server install), or mounted NAS/SMB/NFS folder",
+    summary: "Self-hosted hivra-drive serve (HTTP-only behind TLS reverse proxy), SSH/SFTP box, or mounted NAS/SMB/NFS folder",
     schemes: ["https://", "http://", "sftp://", "file://"],
     concurrencyMode: "cas",
     isThirdPartyCloud: false,
     e2eeRecommended: false,
     examples: [
-      "hivra drive remote set https://<host>:7420",
-      "hivra drive remote set sftp://box.example.com/srv/hivra-drive",
-      "hivra drive remote set file:///Volumes/NAS/hivra-drive",
+      "hivra-drive remote set https://drive.example.com",
+      "hivra-drive remote set sftp://box.example.com/srv/hivra-drive",
+      "hivra-drive remote set file:///Volumes/NAS/hivra-drive",
     ],
   },
   {
@@ -265,8 +268,8 @@ export const REMOTE_PROVIDER_CATALOG = Object.freeze([
     isThirdPartyCloud: true,
     e2eeRecommended: true,
     examples: [
-      "hivra drive remote set webdavs://<host>/remote.php/dav/files/<user>/hivra-drive --e2ee",
-      "hivra drive remote set rclone://<remote>:hivra-drive --e2ee",
+      "hivra-drive remote set webdavs://<host>/remote.php/dav/files/<user>/hivra-drive --e2ee",
+      "hivra-drive remote set rclone://<remote>:hivra-drive --e2ee",
     ],
   },
   {
@@ -280,7 +283,7 @@ export const REMOTE_PROVIDER_CATALOG = Object.freeze([
     isThirdPartyCloud: false,
     e2eeRecommended: false,
     examples: [
-      "hivra drive remote set local",
+      "hivra-drive remote set local",
     ],
   },
 ]);
@@ -440,10 +443,41 @@ export function isBlockedSsrfHost(hostname) {
     if ((hextets[0] & 0xffc0) === 0xfe80) return true;
     // fd00:ec2::/32 (AWS IMDSv2 IPv6 endpoint)
     if (hextets[0] === 0xfd00 && hextets[1] === 0x0ec2) return true;
+    // 64:ff9b:1::/48 (RFC 8215 local-use NAT64; block entire prefix to cover all RFC 6052 bit positions)
+    if (hextets[0] === 0x0064 && hextets[1] === 0xff9b && hextets[2] === 0x0001) return true;
     const embeddedV4 = extractEmbeddedIpv4FromHextets(hextets);
     if (embeddedV4 && isBlockedIpv4Parts(embeddedV4)) return true;
   }
 
+  return false;
+}
+
+export function isLoopbackIpAddress(addr) {
+  const raw = canonicalizeHostForSsrf(addr);
+  if (!raw) return false;
+  if (isLoopbackHostname(raw)) return true;
+  const v4 = parseIpv4Parts(raw);
+  if (v4) {
+    return v4[0] === 127;
+  }
+  if (net.isIPv6(raw)) {
+    const hextets = expandIpv6ToHextets(raw);
+    if (!hextets) return false;
+    if (
+      hextets[0] === 0 &&
+      hextets[1] === 0 &&
+      hextets[2] === 0 &&
+      hextets[3] === 0 &&
+      hextets[4] === 0 &&
+      hextets[5] === 0 &&
+      hextets[6] === 0 &&
+      hextets[7] === 1
+    ) {
+      return true;
+    }
+    const embeddedV4 = extractEmbeddedIpv4FromHextets(hextets);
+    if (embeddedV4 && embeddedV4[0] === 127) return true;
+  }
   return false;
 }
 
@@ -504,6 +538,192 @@ export function assertSafeRemoteEndpoint(rawUrl, { allowInsecureHttp = false, la
   }
 
   return parsed;
+}
+
+/**
+ * Resolve DNS for a remote HTTP(S)/S3/WebDAV URL and verify every resolved IP
+ * against `isBlockedSsrfHost()` before issuing an outbound request.
+ * Also blocks DNS rebinding of non-loopback hostnames to loopback addresses.
+ */
+export async function assertSafeRemoteEndpointResolved(
+  rawUrl,
+  {
+    allowInsecureHttp = false,
+    label = "Remote endpoint",
+    lookupImpl = dns.promises.lookup,
+  } = {},
+) {
+  const parsed = assertSafeRemoteEndpoint(rawUrl, { allowInsecureHttp, label });
+  const host = canonicalizeHostForSsrf(parsed.hostname);
+  const literalFamily = net.isIP(host);
+  if (literalFamily !== 0) {
+    return { parsed, addresses: [{ address: host, family: literalFamily }] };
+  }
+  if (isLoopbackHostname(host)) {
+    return { parsed, addresses: [{ address: "127.0.0.1", family: 4 }] };
+  }
+
+  let resolved;
+  try {
+    resolved = await lookupImpl(host, { all: true, verbatim: true });
+  } catch (err) {
+    throw new DriveError({
+      code: "remote_unreachable",
+      status: 503,
+      exitCode: DRIVE_EXIT_CODES.NETWORK_UNREACHABLE,
+      message: `DNS resolution failed for ${label} host "${host}": ${err instanceof Error ? err.message : String(err)}`,
+      retryable: true,
+    });
+  }
+
+  const list = Array.isArray(resolved) ? resolved : resolved && resolved.address ? [resolved] : [];
+  if (list.length === 0) {
+    throw new DriveError({
+      code: "remote_unreachable",
+      status: 503,
+      exitCode: DRIVE_EXIT_CODES.NETWORK_UNREACHABLE,
+      message: `DNS resolution returned no addresses for ${label} host "${host}".`,
+      retryable: true,
+    });
+  }
+
+  for (const rec of list) {
+    const addr = String(rec?.address || "").trim();
+    if (!addr || isBlockedSsrfHost(addr) || isLoopbackIpAddress(addr)) {
+      throw new DriveError({
+        code: "ssrf_endpoint_blocked",
+        status: 403,
+        exitCode: DRIVE_EXIT_CODES.AUTH_OR_FORBIDDEN,
+        message: `${label} host "${host}" resolved to blocked address "${addr || "empty"}".`,
+      });
+    }
+  }
+
+  return { parsed, addresses: list };
+}
+
+/**
+ * Zero-dependency HTTP(S) fetch pinned directly to a pre-validated DNS resolution result.
+ * Eliminates DNS-rebinding TOCTOU by injecting a fixed `lookup` callback on the underlying
+ * `node:http` / `node:https` request while preserving `Host`, TLS SNI `servername`,
+ * fail-closed redirect rejection, and bounded timeout abort handling.
+ */
+export function pinnedNodeFetch(rawUrl, init = {}, { addresses = null } = {}) {
+  const parsed = rawUrl instanceof URL ? rawUrl : new URL(String(rawUrl));
+  const isHttps = parsed.protocol === "https:";
+  const mod = isHttps ? https : http;
+  const pinned = Array.isArray(addresses) && addresses.length > 0 ? addresses[0] : null;
+  const method = String(init.method || "GET").toUpperCase();
+  const signal = init.signal || null;
+
+  const headers = {};
+  if (init.headers) {
+    if (typeof init.headers.forEach === "function") {
+      init.headers.forEach((v, k) => {
+        headers[k] = v;
+      });
+    } else {
+      for (const [k, v] of Object.entries(init.headers)) {
+        if (v !== undefined && v !== null) headers[k] = String(v);
+      }
+    }
+  }
+
+  let bodyBuf = null;
+  if (init.body !== undefined && init.body !== null) {
+    if (Buffer.isBuffer(init.body)) {
+      bodyBuf = init.body;
+    } else if (init.body instanceof Uint8Array) {
+      bodyBuf = Buffer.from(init.body.buffer, init.body.byteOffset, init.body.byteLength);
+    } else {
+      bodyBuf = Buffer.from(String(init.body), "utf8");
+    }
+    const hasContentLen = Object.keys(headers).some((k) => k.toLowerCase() === "content-length");
+    if (!hasContentLen) {
+      headers["Content-Length"] = String(bodyBuf.length);
+    }
+  }
+
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      const abortErr = new Error("The operation was aborted.");
+      abortErr.name = "AbortError";
+      reject(abortErr);
+      return;
+    }
+
+    const reqOpts = {
+      protocol: parsed.protocol,
+      hostname: parsed.hostname,
+      port: parsed.port || (isHttps ? 443 : 80),
+      path: `${parsed.pathname}${parsed.search}`,
+      method,
+      headers,
+      ...(isHttps ? { servername: parsed.hostname } : {}),
+      ...(pinned
+        ? {
+            lookup: (_hostname, lookupOpts, cb) => {
+              const callback = typeof lookupOpts === "function" ? lookupOpts : cb;
+              const fam = pinned.family || (net.isIPv6(pinned.address) ? 6 : 4);
+              if (lookupOpts && typeof lookupOpts === "object" && lookupOpts.all) {
+                callback(null, [{ address: pinned.address, family: fam }]);
+              } else {
+                callback(null, pinned.address, fam);
+              }
+            },
+          }
+        : {}),
+    };
+
+    let settled = false;
+    const finish = (err, val) => {
+      if (settled) return;
+      settled = true;
+      if (signal) signal.removeEventListener("abort", onAbort);
+      if (err) reject(err);
+      else resolve(val);
+    };
+
+    const req = mod.request(reqOpts, (res) => {
+      const status = res.statusCode || 500;
+      if (init.redirect === "error" && status >= 300 && status < 400 && res.headers.location) {
+        res.resume();
+        finish(new TypeError("Redirect blocked (redirect: error)."));
+        return;
+      }
+      const chunks = [];
+      res.on("data", (c) => chunks.push(c));
+      res.on("end", () => {
+        const respHeaders = new Headers();
+        for (const [k, v] of Object.entries(res.headers || {})) {
+          if (v === undefined) continue;
+          if (Array.isArray(v)) {
+            for (const item of v) respHeaders.append(k, item);
+          } else {
+            respHeaders.set(k, String(v));
+          }
+        }
+        const rawBody = Buffer.concat(chunks);
+        const bodyForResponse = status === 204 || status === 304 || method === "HEAD" ? null : rawBody;
+        finish(null, new Response(bodyForResponse, { status, headers: respHeaders }));
+      });
+      res.on("error", (err) => finish(err));
+    });
+
+    const onAbort = () => {
+      const abortErr = new Error("The operation was aborted.");
+      abortErr.name = "AbortError";
+      req.destroy(abortErr);
+      finish(abortErr);
+    };
+    if (signal) signal.addEventListener("abort", onAbort, { once: true });
+
+    req.on("error", (err) => finish(err));
+    if (bodyBuf && bodyBuf.length > 0) {
+      req.write(bodyBuf);
+    }
+    req.end();
+  });
 }
 
 function normalizeRemotePrefix(rawPrefix) {

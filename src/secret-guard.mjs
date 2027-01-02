@@ -98,7 +98,7 @@ const SECRET_TWO_SEGMENT_PAIRS = new Set([
 
 /**
  * D1-1: Unified non-overridable secret-file blocklist.
- * Superset of portable-bundle.mjs + move-engine.mjs + Theo D1-1 additions.
+ * Comprehensive non-overridable secret-file exclusion rules for local-only credentials.
  * `.hivraignore` negation patterns MUST NEVER override this check.
  */
 export function isSecretRelPath(relPath) {

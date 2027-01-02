@@ -10,9 +10,11 @@ import { DriveError, DRIVE_EXIT_CODES } from "../errors.mjs";
 import { createCasObjectRemoteDriver } from "./object-cas-core.mjs";
 import {
   assertSafeRemoteEndpoint,
+  assertSafeRemoteEndpointResolved,
   createBoundedTimeoutSignal,
   isAbortOrTimeoutError,
   MAX_REMOTE_BLOB_BYTES,
+  pinnedNodeFetch,
   readBoundedResponseBuffer,
   resolveFetchTimeoutMs,
   stripLeadingTrailingSlashes,
@@ -40,6 +42,7 @@ export function createWebDavObjectStore({
   allowInsecureHttp = false,
   timeoutMs = null,
   fetchImpl = globalThis.fetch,
+  lookupImpl = undefined,
   env = process.env,
 } = {}) {
   const allowInsecure = Boolean(allowInsecureHttp || remoteAuth?.allowInsecureHttp);
@@ -49,6 +52,7 @@ export function createWebDavObjectStore({
   });
   const baseUrl = stripTrailingSlashes(safeBase.href);
   const effectiveTimeoutMs = resolveFetchTimeoutMs(timeoutMs, env);
+  const shouldVerifyDns = fetchImpl === globalThis.fetch || typeof lookupImpl === "function";
 
   // Env-first precedence matching detectRemoteAuthSource() (+ HIVRA_DRIVE_WEBDAV_USERNAME alias).
   const bearer = env?.HIVRA_DRIVE_WEBDAV_TOKEN || remoteAuth?.bearerToken || null;
@@ -70,15 +74,27 @@ export function createWebDavObjectStore({
   let collectionsReady = false;
 
   async function davFetch(method, targetUrl, { headers = {}, body = undefined, signal = null } = {}) {
+    let resolvedDns = null;
+    if (shouldVerifyDns) {
+      resolvedDns = await assertSafeRemoteEndpointResolved(targetUrl, {
+        allowInsecureHttp: allowInsecure,
+        label: "WebDAV remote",
+        ...(lookupImpl ? { lookupImpl } : {}),
+      });
+    }
+    const reqInit = {
+      method,
+      redirect: "error",
+      signal: createBoundedTimeoutSignal(effectiveTimeoutMs, signal),
+      headers: { ...authHeaders, ...headers },
+      ...(body !== undefined ? { body } : {}),
+    };
     let resp;
     try {
-      resp = await fetchImpl(targetUrl, {
-        method,
-        redirect: "error",
-        signal: createBoundedTimeoutSignal(effectiveTimeoutMs, signal),
-        headers: { ...authHeaders, ...headers },
-        ...(body !== undefined ? { body } : {}),
-      });
+      resp =
+        fetchImpl === globalThis.fetch && resolvedDns
+          ? await pinnedNodeFetch(targetUrl, reqInit, { addresses: resolvedDns.addresses })
+          : await fetchImpl(targetUrl, reqInit);
     } catch (err) {
       if (isAbortOrTimeoutError(err)) {
         throw new DriveError({
@@ -193,6 +209,7 @@ export function createWebDavRemoteDriver({
   remoteAuth = {},
   timeoutMs = null,
   fetchImpl = globalThis.fetch,
+  lookupImpl = undefined,
   env = process.env,
 } = {}) {
   const store = createWebDavObjectStore({
@@ -201,6 +218,7 @@ export function createWebDavRemoteDriver({
     allowInsecureHttp: Boolean(parsedRemote.allowInsecureHttp || remoteAuth?.allowInsecureHttp),
     timeoutMs,
     fetchImpl,
+    lookupImpl,
     env,
   });
   return createCasObjectRemoteDriver(store, {

@@ -3,8 +3,8 @@
  *
  * Single source of truth shared between:
  *   - Standalone `@hivra/drive` (`hivra-drive link`, `init --link`, `doctor`)
- *   - Bundled `@hivra/cli` (`hivra setup`, `hivra drive link`, `hivra drive init`)
- *   - Native Desktop apps (`HivraMac` & `HivraDesktop`, via CLI `--json`)
+ *   - Bundled CLI integrations (via CLI `--json`)
+ *   - Native desktop apps (via CLI `--json`)
  *
  * Supports all 4 config formats:
  *   - `json-mcpServers` (15 agents)
@@ -17,6 +17,9 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const LOCAL_STANDALONE_BIN_PATH = fileURLToPath(new URL("../bin/hivra-drive.mjs", import.meta.url));
 
 import { DriveError, DRIVE_EXIT_CODES } from "./errors.mjs";
 import { getUniversalDriveSkillPath, HIVRA_DRIVE_SKILL_MD } from "./skill-content.mjs";
@@ -892,6 +895,20 @@ export function isExecutableOnPath(binName, env = process.env, platform = proces
   return null;
 }
 
+function resolveValidLocalScript(candidatePath) {
+  if (!candidatePath || typeof candidatePath !== "string") return null;
+  const abs = path.resolve(candidatePath);
+  if (isEphemeralBinPath(abs)) return null;
+  try {
+    const real = fs.realpathSync(abs);
+    const st = fs.statSync(real);
+    if (st.isFile() && !isEphemeralBinPath(real)) {
+      return abs;
+    }
+  } catch {}
+  return null;
+}
+
 export function resolveStandaloneDriveMcpEntry({
   env = process.env,
   platform = process.platform,
@@ -901,16 +918,16 @@ export function resolveStandaloneDriveMcpEntry({
   if (onPath && (!binPath || !isEphemeralBinPath(binPath))) {
     return { command: "hivra-drive", args: ["mcp"] };
   }
-  if (binPath && typeof binPath === "string") {
-    const abs = path.resolve(binPath);
-    if (!isEphemeralBinPath(abs)) {
-      try {
-        const real = fs.realpathSync(abs);
-        const st = fs.statSync(real);
-        if (st.isFile() && !isEphemeralBinPath(real)) {
-          return { command: "node", args: [abs, "mcp"] };
-        }
-      } catch {}
+  const explicitLocal = resolveValidLocalScript(binPath);
+  if (explicitLocal) {
+    return { command: "node", args: [explicitLocal, "mcp"] };
+  }
+  // Prefer the checked-out/installed local package binary over unpublished `npx -y @hivra/drive`
+  // unless the caller explicitly passed an ephemeral `_npx` cache path or invalid non-file path.
+  if (binPath === null || binPath === undefined) {
+    const selfLocal = resolveValidLocalScript(LOCAL_STANDALONE_BIN_PATH);
+    if (selfLocal) {
+      return { command: "node", args: [selfLocal, "mcp"] };
     }
   }
   return { command: "npx", args: ["-y", "@hivra/drive", "mcp"] };
@@ -922,19 +939,24 @@ export function resolveCliDriveMcpEntry({
   cliBinPath = null,
 } = {}) {
   const onPath = isExecutableOnPath("hivra", env, platform);
-  if (onPath) {
+  if (onPath && (!cliBinPath || !isEphemeralBinPath(cliBinPath))) {
     return { command: "hivra", args: ["drive", "mcp"] };
   }
-  if (cliBinPath && fs.existsSync(cliBinPath) && !isEphemeralBinPath(cliBinPath)) {
-    let real = cliBinPath;
-    try {
-      real = fs.realpathSync(cliBinPath);
-    } catch {}
-    if (!isEphemeralBinPath(real)) {
-      return { command: "node", args: [cliBinPath, "drive", "mcp"] };
+  const explicitCli = resolveValidLocalScript(cliBinPath);
+  if (explicitCli) {
+    return { command: "node", args: [explicitCli, "drive", "mcp"] };
+  }
+  if (cliBinPath === null || cliBinPath === undefined) {
+    const driveOnPath = isExecutableOnPath("hivra-drive", env, platform);
+    if (driveOnPath) {
+      return { command: "hivra-drive", args: ["mcp"] };
+    }
+    const selfLocal = resolveValidLocalScript(LOCAL_STANDALONE_BIN_PATH);
+    if (selfLocal) {
+      return { command: "node", args: [selfLocal, "mcp"] };
     }
   }
-  return { command: "npx", args: ["-y", "@hivra/cli", "drive", "mcp"] };
+  return { command: "npx", args: ["-y", "@hivra/drive", "mcp"] };
 }
 
 function resolveAtomicWriteTarget(filePath, defaultMode = 0o600) {

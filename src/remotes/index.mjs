@@ -32,6 +32,7 @@ export function createRemoteDriver({
   allowInsecureHttp = false,
   timeoutMs = null,
   fetchImpl = globalThis.fetch,
+  lookupImpl = undefined,
   execFileImpl = undefined,
   homeDir = os.homedir(),
   env = process.env,
@@ -51,6 +52,7 @@ export function createRemoteDriver({
         homeDir,
         env,
         fetchImpl,
+        lookupImpl,
       });
     case "http":
       return createHttpRemoteDriver({
@@ -65,6 +67,7 @@ export function createRemoteDriver({
         allowInsecureHttp: effectiveInsecure,
         timeoutMs,
         fetchImpl,
+        lookupImpl,
         env,
       });
     case "s3":
@@ -74,6 +77,7 @@ export function createRemoteDriver({
         remoteAuth,
         timeoutMs,
         fetchImpl,
+        lookupImpl,
         env,
       });
     case "file":
@@ -97,6 +101,7 @@ export function createRemoteDriver({
         remoteAuth,
         timeoutMs,
         fetchImpl,
+        lookupImpl,
         env,
       });
     case "rclone":

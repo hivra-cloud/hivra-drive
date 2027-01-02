@@ -12,10 +12,12 @@ import { DriveError, DRIVE_EXIT_CODES } from "../errors.mjs";
 import { sha256Hex } from "../store.mjs";
 import {
   assertSafeRemoteEndpoint,
+  assertSafeRemoteEndpointResolved,
   createBoundedTimeoutSignal,
   isAbortOrTimeoutError,
   MAX_REMOTE_BLOB_BYTES,
   MAX_REMOTE_JSON_BYTES,
+  pinnedNodeFetch,
   readBoundedResponseBuffer,
   resolveFetchTimeoutMs,
   stripTrailingSlashes,
@@ -29,6 +31,7 @@ export function createHttpRemoteDriver({
   allowInsecureHttp = false,
   timeoutMs = null,
   fetchImpl = globalThis.fetch,
+  lookupImpl = undefined,
   env = process.env,
 } = {}) {
   const safeUrl = assertSafeRemoteEndpoint(url, {
@@ -37,18 +40,32 @@ export function createHttpRemoteDriver({
   });
   const baseUrl = stripTrailingSlashes(safeUrl.href);
   const effectiveTimeoutMs = resolveFetchTimeoutMs(timeoutMs, env);
+  const shouldVerifyDns = fetchImpl === globalThis.fetch || typeof lookupImpl === "function";
   const token = authToken || env?.HIVRA_DRIVE_AUTH_TOKEN || env?.HIVRA_DRIVE_SYNC_TOKEN || null;
   const headersBase = token ? { Authorization: `Bearer ${token}` } : {};
 
   async function remoteFetch(urlPath, init = {}) {
+    const targetUrl = `${baseUrl}${urlPath}`;
+    let resolvedDns = null;
+    if (shouldVerifyDns) {
+      resolvedDns = await assertSafeRemoteEndpointResolved(targetUrl, {
+        allowInsecureHttp,
+        label: "HTTP drive remote",
+        ...(lookupImpl ? { lookupImpl } : {}),
+      });
+    }
+    const reqInit = {
+      ...init,
+      redirect: "error",
+      signal: createBoundedTimeoutSignal(effectiveTimeoutMs, init.signal || null),
+      headers: { ...headersBase, ...(init.headers || {}) },
+    };
     let resp;
     try {
-      resp = await fetchImpl(`${baseUrl}${urlPath}`, {
-        ...init,
-        redirect: "error",
-        signal: createBoundedTimeoutSignal(effectiveTimeoutMs, init.signal || null),
-        headers: { ...headersBase, ...(init.headers || {}) },
-      });
+      resp =
+        fetchImpl === globalThis.fetch && resolvedDns
+          ? await pinnedNodeFetch(targetUrl, reqInit, { addresses: resolvedDns.addresses })
+          : await fetchImpl(targetUrl, reqInit);
     } catch (err) {
       if (isAbortOrTimeoutError(err)) {
         throw new DriveError({
@@ -80,6 +97,32 @@ export function createHttpRemoteDriver({
         requiresE2eeRecommendation: false,
         concurrencyMode: "cas",
       };
+    },
+
+    async ensureDriveId({ encryption = "standard", pinnedDriveId = null } = {}) {
+      if (pinnedDriveId) return pinnedDriveId;
+      const resp = await remoteFetch(`/v1/drives/${encodeURIComponent(slug)}/init`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ encryption }),
+      });
+      if (resp.status === 404 || resp.status === 405) {
+        return null;
+      }
+      if (resp.status === 401 || resp.status === 403) {
+        const body = await resp.json().catch(() => ({}));
+        throw new DriveError({
+          code: body?.code || (resp.status === 401 ? "unauthorized" : "forbidden"),
+          status: resp.status,
+          exitCode: DRIVE_EXIT_CODES.AUTH_OR_FORBIDDEN,
+          message: body?.error || `Remote rejected drive initialization (${resp.status}).`,
+        });
+      }
+      if (!resp.ok) {
+        return null;
+      }
+      const body = await resp.json().catch(() => ({}));
+      return typeof body?.driveId === "string" && body.driveId ? body.driveId : null;
     },
 
     async pullChanges({ cursor = 0, limit = 500, pinnedDriveId = null } = {}) {
@@ -271,6 +314,7 @@ export function createHivraCloudRemoteDriver({
   homeDir = os.homedir(),
   env = process.env,
   fetchImpl = globalThis.fetch,
+  lookupImpl = undefined,
 } = {}) {
   const cliSession = readSavedHivraCliSession({ homeDir, env });
   const rawHubUrl =
@@ -307,8 +351,8 @@ export function createHivraCloudRemoteDriver({
       status: 402,
       exitCode: DRIVE_EXIT_CODES.AUTH_OR_FORBIDDEN,
       message:
-        "Hivra Cloud sync requires an authenticated Hivra Cloud session. Run `hivra login` and then `hivra drive sync`, or use local drives, self-hosted `hivra drive serve`, or any BYO remote (`s3://`, `r2://`, `sftp://`, `file://`, `webdavs://`, `rclone://`) free forever with no account required.",
-      details: { upgradeUrl: "/dashboard/billing", loginCommand: "hivra login" },
+        "Hivra Cloud sync requires an authenticated Hivra Cloud session. Set HIVRA_DRIVE_CLOUD_TOKEN and run `hivra-drive sync`, or use local drives, self-hosted `hivra-drive serve`, or any BYO remote (`s3://`, `r2://`, `sftp://`, `file://`, `webdavs://`, `rclone://`) free forever with no account required.",
+      details: { upgradeUrl: "/dashboard/billing", authEnvVar: "HIVRA_DRIVE_CLOUD_TOKEN" },
     });
   }
 
@@ -321,6 +365,7 @@ export function createHivraCloudRemoteDriver({
     allowInsecureHttp: Boolean(remoteAuth?.allowInsecureHttp),
     timeoutMs,
     fetchImpl,
+    lookupImpl,
     env,
   });
 

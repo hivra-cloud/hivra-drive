@@ -4,6 +4,7 @@
  */
 
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
@@ -14,6 +15,7 @@ import {
   linkDriveAgents,
   unlinkDriveAgents,
 } from "./agent-registry.mjs";
+import { getDriveDaemonStatus, installDriveDaemon, stopDriveDaemon } from "./daemon.mjs";
 import {
   clearDriveRemoteAuth,
   confirmHeldDeletes,
@@ -39,6 +41,7 @@ import {
   writeDriveFile,
 } from "./drive-engine.mjs";
 import { DRIVE_EXIT_CODES, DriveError, scrubDriveErrorText, toDriveError } from "./errors.mjs";
+import { claimDrivePath, listDriveLeases, releaseDrivePath } from "./leases.mjs";
 import { startDriveMcpStdio } from "./mcp.mjs";
 import { writeStateFileAtomic } from "./path-safety.mjs";
 import {
@@ -48,54 +51,455 @@ import {
 import { createDriveSyncServer, DEFAULT_SERVE_HOST, DEFAULT_SERVE_PORT } from "./server.mjs";
 
 export const DRIVE_HELP_TEXT = [
-  "hivra drive - Shared native POSIX drive for humans and AI agents",
+  "hivra-drive - Shared native POSIX drive for humans and AI agents",
   "",
   "Usage:",
-  "  hivra drive init [name] [--path <dir>] [--remote <uri|hivra-cloud|local>] [--link|--no-link] [--connect] [--e2ee|--no-e2ee] [--auth-fd <fd>|--credentials-stdin] [--json]",
-  "  hivra drive connect [slug] [remoteUri] [--drive <slug>] [--list] [--provider <hivra-cloud|s3|own-box|cloud-drive|local>] [--endpoint <url>] [--region <region>] [--path-style] [--allow-insecure-http] [--e2ee|--no-e2ee] [--auth-fd <fd>|--credentials-stdin] [--json]",
-  "  hivra drive mount <slug|id> [localPath] [--json]",
-  "  hivra drive unmount <slug|id> [--json]",
-  "  hivra drive remote set <hivra-cloud|s3://...|r2://...|gcs://...|b2://...|minio://...|tigris://...|spaces://...|https://...|sftp://...|file://...|webdavs://...|rclone://...|local> [--drive <slug>] [--endpoint <url>] [--region <region>] [--path-style] [--allow-insecure-http] [--e2ee|--no-e2ee] [--clear-auth] [--auth-fd <fd>|--credentials-stdin] [--json]",
-  "  hivra drive remote show [--drive <slug>] [--json]",
-  "  hivra drive remote clear-auth [--drive <slug>] [--json]",
-  "  hivra drive link [target|all] [--drive <slug>] [--dry-run] [--unlink] [--no-skill] [--dedicated-mcp] [--json]",
-  "  hivra drive status [slug] [--drive <slug>] [--wait <sec>] [--min-rev <rev>] [--require-synced] [--json]",
-  "  hivra drive sync [slug] [--drive <slug>] [--json]",
-  "  hivra drive list [subpath] [--drive <slug>] [--json]",
-  "  hivra drive read <path> [--drive <slug>] [--start-line <n>] [--line-count <n>] [--json]",
-  "  hivra drive write <path> <content> [--drive <slug>] [--base-rev <rev>] [--actor <agent>] [--json]",
-  "  hivra drive move <fromPath> <toPath> [--drive <slug>] [--json]",
-  "  hivra drive delete <path...> [--drive <slug>] [--confirm-bulk-delete] [--json]",
-  "  hivra drive search <query> [--drive <slug>] [--regex] [--glob <pattern>] [--max <n>] [--json]",
-  "  hivra drive history <path> [--drive <slug>] [--limit <n>] [--json]",
-  "  hivra drive diff <path> <revA> [revB] [--drive <slug>] [--json]",
-  "  hivra drive restore <path> [rev] [--drive <slug>] [--from-trash] [--json]",
-  "  hivra drive conflicts [--drive <slug>] [--resolve <id> --keep <ours|theirs|path>] [--json]",
-  "  hivra drive confirm-deletes <slug> --count <N> [--json]",
-  "  hivra drive undo-deletes <slug> [--json]",
-  "  hivra drive token create|ls|extend|revoke [--drive <slug>] [--folder <subpath>] [--access read|read_write] [--ttl <300..43200>] [--allow-instruction-writes] [--out <file>|--print] [--json]",
-  "  hivra drive serve [--host 127.0.0.1] [--port 7420] [--data-dir <dir>] [--storage <s3://...|r2://...>] [--storage-endpoint <url>] [--storage-region <region>] [--storage-path-style] [--allow-insecure-http] [--auth-token-env <VAR> | --auth-token-fd <fd>]",
-  "  hivra drive watch [slug] [--drive <slug>]",
-  "  hivra drive mcp",
-  "  hivra drive doctor [--drive <slug>] [--json]",
+  "  hivra-drive init [name|dir] [--path <dir>] [--remote <uri|hivra-cloud|local>] [--link|--no-link] [--connect] [--e2ee|--no-e2ee] [--auth-fd <fd>|--credentials-stdin] [--json]",
+  "  hivra-drive connect [slug] [remoteUri] [--drive <slug>] [--list] [--provider <hivra-cloud|s3|own-box|cloud-drive|local>] [--endpoint <url>] [--region <region>] [--path-style] [--allow-insecure-http] [--e2ee|--no-e2ee] [--auth-fd <fd>|--credentials-stdin] [--json]",
+  "  hivra-drive mount <slug|id> [localPath] [--json]",
+  "  hivra-drive unmount <slug|id> [--json]",
+  "  hivra-drive remote set <hivra-cloud|s3://...|r2://...|gcs://...|b2://...|minio://...|tigris://...|spaces://...|https://...|sftp://...|file://...|webdavs://...|rclone://...|local> [--drive <slug>] [--endpoint <url>] [--region <region>] [--path-style] [--allow-insecure-http] [--e2ee|--no-e2ee] [--clear-auth] [--auth-fd <fd>|--credentials-stdin] [--json]",
+  "  hivra-drive remote show [--drive <slug>] [--json]",
+  "  hivra-drive remote clear-auth [--drive <slug>] [--json]",
+  "  hivra-drive link [target|all] [--drive <slug>] [--dry-run] [--unlink] [--no-skill] [--dedicated-mcp] [--json]",
+  "  hivra-drive status [slug] [--drive <slug>] [--wait <sec>] [--min-rev <rev>] [--require-synced] [--json]",
+  "  hivra-drive sync [slug] [--drive <slug>] [--json]",
+  "  hivra-drive list [subpath] [--drive <slug>] [--json]",
+  "  hivra-drive read <path> [--drive <slug>] [--start-line <n>] [--line-count <n>] [--json]",
+  "  hivra-drive write <path> <content> [--drive <slug>] [--base-rev <rev>] [--actor <agent>] [--json]",
+  "  hivra-drive move <fromPath> <toPath> [--drive <slug>] [--json]",
+  "  hivra-drive delete <path...> [--drive <slug>] [--confirm-bulk-delete] [--json]",
+  "  hivra-drive search <query> [--drive <slug>] [--exact|--regex] [--glob <pattern>] [--max <n>] [--json]",
+  "  hivra-drive history <path> [--drive <slug>] [--limit <n>] [--json]",
+  "  hivra-drive diff <path> <revA> [revB] [--drive <slug>] [--json]",
+  "  hivra-drive restore <path> [rev] [--drive <slug>] [--from-trash] [--json]",
+  "  hivra-drive conflicts [--drive <slug>] [--resolve <id> --keep <ours|theirs|path>] [--json]",
+  "  hivra-drive claim <path> [--drive <slug>] [--actor <agent>] [--ttl <sec>] [--note <text>] [--force] [--json]",
+  "  hivra-drive release <path|leaseId> [--drive <slug>] [--actor <agent>] [--force] [--json]",
+  "  hivra-drive leases [path] [--drive <slug>] [--include-expired] [--json]",
+  "  hivra-drive confirm-deletes <slug> --count <N> [--json]",
+  "  hivra-drive undo-deletes <slug> [--json]",
+  "  hivra-drive token create|ls|extend|revoke [--drive <slug>] [--folder <subpath>] [--access read|read_write] [--ttl <300..43200>] [--allow-instruction-writes] [--out <file>|--print] [--json]",
+  "  hivra-drive serve [--host 127.0.0.1] [--port 7420] [--data-dir <dir>] [--storage <s3://...|r2://...>] [--storage-endpoint <url>] [--storage-region <region>] [--storage-path-style] [--allow-insecure-http] [--auth-token-env <VAR> | --auth-token-fd <fd> | --allow-unauthenticated-loopback]",
+  "  hivra-drive watch [slug] [--drive <slug>] [--no-remote-sync]",
+  "  hivra-drive daemon install|status|stop [slug] [--drive <slug>] [--no-remote-sync] [--remove] [--dry-run] [--json]",
+  "  hivra-drive mcp",
+  "  hivra-drive doctor [--drive <slug>] [--json]",
   "",
   "Remote Priority (Hivra Cloud First, Zero Lock-In):",
-  "  1. Hivra Cloud (Recommended) : hivra login && hivra drive remote set hivra-cloud",
+  "  1. Hivra Cloud (Recommended) : hivra-drive remote set hivra-cloud",
   "  2. S3-Compatible Bucket      : s3://, r2://, gcs://, b2://, minio://, tigris://, spaces://",
-  "  3. Your Own Box / Server/NAS : https:// (hivra-drive serve), sftp://, file://",
+  "  3. Your Own Box / Server/NAS : https:// (hivra-drive serve behind TLS), sftp://, file://",
   "  4. Cloud Drive (70+ apps)    : webdavs://, webdav://, rclone://<remote>:<path>",
   "  5. Local Only                : local ($0 forever, no remote)",
   "",
+  "Examples:",
+  "  hivra-drive init my-workspace --link",
+  "  hivra-drive init ./shared-notes",
+  "  hivra-drive search \"authentication token\" --drive my-workspace",
+  "  hivra-drive claim docs/spec.md --actor claude-code --ttl 600",
+  "  hivra-drive watch my-workspace",
+  "  hivra-drive <command> --help",
+  "",
   "Exit codes:",
-  "  0 success | 2 validation/usage | 3 auth/scope/protected-path | 4 conflict/held-deletes | 5 remote unreachable",
+  "  0 success | 2 validation/usage | 3 auth/scope/protected-path | 4 conflict/lease/held-deletes | 5 remote unreachable",
   "",
   "Self-host free with zero account, or skip setup on Hivra Cloud: https://hivra.cloud",
 ].join("\n");
+
+const SUBCOMMAND_HELP = Object.freeze({
+  init: [
+    "hivra-drive init - Initialize a local POSIX Hivra Drive",
+    "",
+    "Usage:",
+    "  hivra-drive init [name|dir] [--path <dir>] [--remote <uri|hivra-cloud|local>] [--link|--no-link] [--connect] [--e2ee|--no-e2ee] [--auth-fd <fd>|--credentials-stdin] [--json]",
+    "",
+    "Notes:",
+    "  Passing a directory path (for example ./workspace or /tmp/shared) auto-detects --path and derives the drive slug from the folder name.",
+    "",
+    "Examples:",
+    "  hivra-drive init my-workspace --link",
+    "  hivra-drive init ./agent-workspace --no-link",
+    "  hivra-drive init team-docs --remote s3://my-bucket/team-docs --e2ee",
+  ].join("\n"),
+  link: [
+    "hivra-drive link - Auto-link detected coding agents and install cross-folder skill",
+    "",
+    "Usage:",
+    "  hivra-drive link [target|all] [--drive <slug>] [--dry-run] [--unlink] [--no-skill] [--dedicated-mcp] [--json]",
+    "",
+    "Examples:",
+    "  hivra-drive link",
+    "  hivra-drive link claude-code --dry-run",
+    "  hivra-drive link --unlink",
+  ].join("\n"),
+  connect: [
+    "hivra-drive connect - Connect a drive to Hivra Cloud or a BYO storage remote",
+    "",
+    "Usage:",
+    "  hivra-drive connect [slug] [remoteUri] [--drive <slug>] [--list] [--provider <hivra-cloud|s3|own-box|cloud-drive|local>] [--endpoint <url>] [--region <region>] [--path-style] [--allow-insecure-http] [--e2ee|--no-e2ee] [--auth-fd <fd>|--credentials-stdin] [--json]",
+    "",
+    "Examples:",
+    "  hivra-drive connect my-workspace --list",
+    "  hivra-drive connect my-workspace s3://my-bucket/drive --e2ee",
+  ].join("\n"),
+  remote: [
+    "hivra-drive remote - Inspect, update, or clear remote sync configuration",
+    "",
+    "Usage:",
+    "  hivra-drive remote show [--drive <slug>] [--json]",
+    "  hivra-drive remote set <uri|hivra-cloud|local> [--drive <slug>] [--endpoint <url>] [--region <region>] [--path-style] [--allow-insecure-http] [--e2ee|--no-e2ee] [--clear-auth] [--auth-fd <fd>|--credentials-stdin] [--json]",
+    "  hivra-drive remote clear-auth [--drive <slug>] [--json]",
+    "",
+    "Examples:",
+    "  hivra-drive remote show --drive my-workspace",
+    "  hivra-drive remote set https://drive.example.com --drive my-workspace",
+  ].join("\n"),
+  mount: [
+    "hivra-drive mount - Mount a configured drive at a local POSIX folder",
+    "",
+    "Usage:",
+    "  hivra-drive mount <slug|id> [localPath] [--json]",
+    "",
+    "Examples:",
+    "  hivra-drive mount my-workspace ~/HivraDrive/my-workspace",
+  ].join("\n"),
+  unmount: [
+    "hivra-drive unmount - Mark a drive unmounted without deleting local files",
+    "",
+    "Usage:",
+    "  hivra-drive unmount <slug|id> [--json]",
+    "",
+    "Examples:",
+    "  hivra-drive unmount my-workspace",
+  ].join("\n"),
+  status: [
+    "hivra-drive status - Show drive sync state, head revision, conflicts, and held deletes",
+    "",
+    "Usage:",
+    "  hivra-drive status [slug] [--drive <slug>] [--wait <sec>] [--min-rev <rev>] [--require-synced] [--json]",
+    "",
+    "Examples:",
+    "  hivra-drive status my-workspace --json",
+    "  hivra-drive status my-workspace --require-synced",
+  ].join("\n"),
+  sync: [
+    "hivra-drive sync - Reconcile local disk changes and push/pull with the configured remote",
+    "",
+    "Usage:",
+    "  hivra-drive sync [slug] [--drive <slug>] [--json]",
+    "",
+    "Examples:",
+    "  hivra-drive sync my-workspace",
+    "  hivra-drive sync my-workspace --json",
+  ].join("\n"),
+  list: [
+    "hivra-drive list - List tracked files inside a drive",
+    "",
+    "Usage:",
+    "  hivra-drive list [subpath] [--drive <slug>] [--json]",
+    "",
+    "Examples:",
+    "  hivra-drive list --drive my-workspace",
+    "  hivra-drive list docs --drive my-workspace --json",
+  ].join("\n"),
+  read: [
+    "hivra-drive read - Read a file or line slice from a drive",
+    "",
+    "Usage:",
+    "  hivra-drive read <path> [--drive <slug>] [--start-line <n>] [--line-count <n>] [--json]",
+    "",
+    "Examples:",
+    "  hivra-drive read docs/spec.md --drive my-workspace",
+    "  hivra-drive read docs/spec.md --start-line 1 --line-count 40",
+  ].join("\n"),
+  write: [
+    "hivra-drive write - Atomically write a file with 5-class auto-merge",
+    "",
+    "Usage:",
+    "  hivra-drive write <path> <content> [--drive <slug>] [--patch-mode replace|append_row|csv_upsert] [--base-rev <rev>] [--actor <agent>] [--json]",
+    "",
+    "Examples:",
+    "  hivra-drive write docs/notes.md \"# Notes\\nReady.\" --actor claude-code",
+    "  hivra-drive write docs/log.jsonl '{\"event\":\"done\"}\\n' --patch-mode append_row",
+  ].join("\n"),
+  move: [
+    "hivra-drive move - Move or rename a file while preserving its revision history",
+    "",
+    "Usage:",
+    "  hivra-drive move <fromPath> <toPath> [--drive <slug>] [--json]",
+    "",
+    "Examples:",
+    "  hivra-drive move docs/draft.md docs/final.md --drive my-workspace",
+  ].join("\n"),
+  delete: [
+    "hivra-drive delete - Move files to 30-day soft trash (mass-delete breaker protected)",
+    "",
+    "Usage:",
+    "  hivra-drive delete <path...> [--drive <slug>] [--confirm-bulk-delete] [--json]",
+    "",
+    "Examples:",
+    "  hivra-drive delete docs/old.md --drive my-workspace",
+  ].join("\n"),
+  search: [
+    "hivra-drive search - Search a drive with tokenized BM25 + frontmatter (default), --exact, or --regex",
+    "",
+    "Usage:",
+    "  hivra-drive search <query> [--drive <slug>] [--exact|--regex] [--mode keyword|exact|regex|glob] [--glob <pattern>] [--max <n>] [--json]",
+    "",
+    "Examples:",
+    "  hivra-drive search \"authentication token\" --drive my-workspace",
+    "  hivra-drive search \"TODO:\" --exact --glob \"docs/**\"",
+    "  hivra-drive search \"^##\\s+Plan\" --regex --json",
+  ].join("\n"),
+  history: [
+    "hivra-drive history - View immutable per-file revision history and actor attribution",
+    "",
+    "Usage:",
+    "  hivra-drive history <path> [--drive <slug>] [--limit <n>] [--json]",
+    "",
+    "Examples:",
+    "  hivra-drive history docs/spec.md --limit 10 --json",
+  ].join("\n"),
+  diff: [
+    "hivra-drive diff - Show a unified diff between two file revisions",
+    "",
+    "Usage:",
+    "  hivra-drive diff <path> <revA> [revB] [--drive <slug>] [--json]",
+    "",
+    "Examples:",
+    "  hivra-drive diff docs/spec.md rev_abc rev_def",
+  ].join("\n"),
+  restore: [
+    "hivra-drive restore - Restore a file from history or 30-day soft trash",
+    "",
+    "Usage:",
+    "  hivra-drive restore <path> [rev] [--drive <slug>] [--from-trash] [--json]",
+    "",
+    "Examples:",
+    "  hivra-drive restore docs/spec.md rev_abc",
+    "  hivra-drive restore docs/deleted.md --from-trash",
+  ].join("\n"),
+  conflicts: [
+    "hivra-drive conflicts - List or resolve logged overlapping edit conflicts",
+    "",
+    "Usage:",
+    "  hivra-drive conflicts [--drive <slug>] [--resolve <id> --keep <ours|theirs|path>] [--json]",
+    "",
+    "Examples:",
+    "  hivra-drive conflicts --drive my-workspace --json",
+    "  hivra-drive conflicts --resolve cnf_123 --keep ours",
+  ].join("\n"),
+  claim: [
+    "hivra-drive claim - Acquire or renew a TTL advisory lease in .hivra-drive/leases.jsonl",
+    "",
+    "Usage:",
+    "  hivra-drive claim <path> [--drive <slug>] [--actor <agent>] [--ttl <sec>] [--note <text>] [--force] [--json]",
+    "",
+    "Examples:",
+    "  hivra-drive claim docs/spec.md --actor claude-code --ttl 600 --note \"Drafting API section\"",
+    "  hivra-drive claim projects/app --actor codex --force",
+  ].join("\n"),
+  release: [
+    "hivra-drive release - Release an active advisory lease by path or lease ID",
+    "",
+    "Usage:",
+    "  hivra-drive release <path|leaseId> [--drive <slug>] [--actor <agent>] [--force] [--json]",
+    "",
+    "Examples:",
+    "  hivra-drive release docs/spec.md --actor claude-code",
+    "  hivra-drive release lse_abc123",
+  ].join("\n"),
+  leases: [
+    "hivra-drive leases - List active advisory TTL leases",
+    "",
+    "Usage:",
+    "  hivra-drive leases [path] [--drive <slug>] [--include-expired] [--json]",
+    "",
+    "Examples:",
+    "  hivra-drive leases --drive my-workspace --json",
+    "  hivra-drive leases docs --include-expired",
+  ].join("\n"),
+  "confirm-deletes": [
+    "hivra-drive confirm-deletes - Confirm a held mass-delete batch",
+    "",
+    "Usage:",
+    "  hivra-drive confirm-deletes <slug> --count <N> [--json]",
+    "",
+    "Examples:",
+    "  hivra-drive confirm-deletes my-workspace --count 25",
+  ].join("\n"),
+  "undo-deletes": [
+    "hivra-drive undo-deletes - Restore all files held by the mass-delete circuit breaker",
+    "",
+    "Usage:",
+    "  hivra-drive undo-deletes <slug> [--json]",
+    "",
+    "Examples:",
+    "  hivra-drive undo-deletes my-workspace",
+  ].join("\n"),
+  token: [
+    "hivra-drive token - Create, list, extend, or revoke scoped Drive Sync Tokens",
+    "",
+    "Usage:",
+    "  hivra-drive token create|ls|extend|revoke [--drive <slug>] [--folder <subpath>] [--access read|read_write] [--ttl <300..43200>] [--allow-instruction-writes] [--out <file>|--print] [--json]",
+    "",
+    "Examples:",
+    "  hivra-drive token create --drive my-workspace --folder projects/app --ttl 3600 --out /tmp/tok",
+    "  hivra-drive token ls --drive my-workspace --json",
+  ].join("\n"),
+  serve: [
+    "hivra-drive serve - Run the HTTP-only self-hosted sync server (terminate TLS for LAN/Internet)",
+    "",
+    "Usage:",
+    "  hivra-drive serve [--host 127.0.0.1] [--port 7420] [--data-dir <dir>] [--storage <s3://...|r2://...>] [--storage-endpoint <url>] [--storage-region <region>] [--storage-path-style] [--allow-insecure-http] [--auth-token-env <VAR> | --auth-token-fd <fd> | --allow-unauthenticated-loopback]",
+    "",
+    "Examples:",
+    "  hivra-drive serve --host 127.0.0.1 --port 7420",
+    "  HIVRA_DRIVE_TOKEN=$(openssl rand -hex 32) hivra-drive serve --host 127.0.0.1 --port 7420 --auth-token-env HIVRA_DRIVE_TOKEN",
+  ].join("\n"),
+  watch: [
+    "hivra-drive watch - Watch local POSIX edits and run debounced remote sync with backoff",
+    "",
+    "Usage:",
+    "  hivra-drive watch [slug] [--drive <slug>] [--no-remote-sync]",
+    "",
+    "Examples:",
+    "  hivra-drive watch my-workspace",
+    "  hivra-drive watch my-workspace --no-remote-sync",
+  ].join("\n"),
+  daemon: [
+    "hivra-drive daemon - Install, inspect, or stop the background watch user service (launchd / systemd --user)",
+    "",
+    "Usage:",
+    "  hivra-drive daemon install|status|stop [slug] [--drive <slug>] [--no-remote-sync] [--remove] [--dry-run] [--json]",
+    "",
+    "Examples:",
+    "  hivra-drive daemon install my-workspace",
+    "  hivra-drive daemon status my-workspace --json",
+    "  hivra-drive daemon stop my-workspace --remove",
+  ].join("\n"),
+  mcp: [
+    "hivra-drive mcp - Start the standalone stdio JSON-RPC MCP server (14 tools)",
+    "",
+    "Usage:",
+    "  hivra-drive mcp",
+    "",
+    "Examples:",
+    "  hivra-drive mcp",
+  ].join("\n"),
+  doctor: [
+    "hivra-drive doctor - Check drive permissions, secret guard, remotes, and linked coding agents",
+    "",
+    "Usage:",
+    "  hivra-drive doctor [--drive <slug>] [--json]",
+    "",
+    "Examples:",
+    "  hivra-drive doctor --json",
+  ].join("\n"),
+});
+
+const SUBCOMMAND_ALIASES = Object.freeze({
+  ls: "list",
+  mv: "move",
+  rm: "delete",
+});
+
+const GLOBAL_FLAGS = new Set(["json", "help", "version"]);
+
+const SUBCOMMAND_FLAGS = Object.freeze({
+  init: new Set([
+    "path",
+    "remote",
+    "link",
+    "no-link",
+    "connect",
+    "e2ee",
+    "no-e2ee",
+    "allow-insecure-http",
+    "endpoint",
+    "region",
+    "path-style",
+    "auth-fd",
+    "credentials-stdin",
+    "dry-run",
+    "no-skill",
+    "dedicated-mcp",
+  ]),
+  link: new Set(["drive", "dry-run", "unlink", "no-skill", "dedicated-mcp"]),
+  connect: new Set([
+    "drive",
+    "remote",
+    "list",
+    "provider",
+    "endpoint",
+    "region",
+    "path-style",
+    "allow-insecure-http",
+    "e2ee",
+    "no-e2ee",
+    "clear-auth",
+    "auth-fd",
+    "credentials-stdin",
+  ]),
+  mount: new Set(["drive", "path"]),
+  unmount: new Set(["drive"]),
+  remote: new Set([
+    "drive",
+    "endpoint",
+    "region",
+    "path-style",
+    "allow-insecure-http",
+    "e2ee",
+    "no-e2ee",
+    "clear-auth",
+    "auth-fd",
+    "credentials-stdin",
+  ]),
+  status: new Set(["drive", "wait", "min-rev", "require-synced"]),
+  sync: new Set(["drive"]),
+  list: new Set(["drive"]),
+  read: new Set(["drive", "start-line", "line-count"]),
+  write: new Set(["drive", "content", "patch-mode", "base-rev", "actor"]),
+  move: new Set(["drive"]),
+  delete: new Set(["drive", "confirm-bulk-delete"]),
+  search: new Set(["drive", "exact", "regex", "mode", "glob", "max"]),
+  history: new Set(["drive", "limit"]),
+  diff: new Set(["drive"]),
+  restore: new Set(["drive", "from-trash"]),
+  conflicts: new Set(["drive", "resolve", "keep"]),
+  claim: new Set(["drive", "actor", "ttl", "note", "force"]),
+  release: new Set(["drive", "actor", "force"]),
+  leases: new Set(["drive", "include-expired"]),
+  "confirm-deletes": new Set(["drive", "count"]),
+  "undo-deletes": new Set(["drive"]),
+  token: new Set(["drive", "id", "folder", "access", "ttl", "allow-instruction-writes", "name", "out", "print"]),
+  serve: new Set([
+    "host",
+    "port",
+    "data-dir",
+    "storage",
+    "storage-endpoint",
+    "storage-region",
+    "storage-path-style",
+    "allow-insecure-http",
+    "auth-token-env",
+    "auth-token-fd",
+    "allow-unauthenticated-loopback",
+  ]),
+  watch: new Set(["drive", "no-remote-sync"]),
+  daemon: new Set(["drive", "no-remote-sync", "remove", "dry-run"]),
+  mcp: new Set([]),
+  doctor: new Set(["drive"]),
+  help: new Set([]),
+  version: new Set([]),
+});
 
 const BOOL_FLAGS = new Set([
   "json",
   "help",
   "version",
+  "exact",
   "regex",
   "e2ee",
   "no-e2ee",
@@ -107,6 +511,7 @@ const BOOL_FLAGS = new Set([
   "confirm-bulk-delete",
   "connect",
   "allow-insecure-http",
+  "allow-unauthenticated-loopback",
   "path-style",
   "storage-path-style",
   "credentials-stdin",
@@ -117,6 +522,10 @@ const BOOL_FLAGS = new Set([
   "unlink",
   "no-skill",
   "dedicated-mcp",
+  "no-remote-sync",
+  "force",
+  "include-expired",
+  "remove",
 ]);
 
 function formatConnectPickerLines(slug, currentRemote = "local") {
@@ -261,48 +670,192 @@ function readDrivePackageVersion() {
   return "0.1.0";
 }
 
-function formatDriveHelpText(commandPrefix) {
-  const cliLabel = commandPrefix === "hivra-drive" ? "hivra-drive" : "hivra drive";
-  if (cliLabel === "hivra drive") return DRIVE_HELP_TEXT;
-  return DRIVE_HELP_TEXT.replaceAll("hivra drive", cliLabel);
+function formatDriveHelpText(commandPrefix, subcommand = null) {
+  const cliLabel = commandPrefix === "hivra drive" ? "hivra drive" : "hivra-drive";
+  const canonicalSub = subcommand ? SUBCOMMAND_ALIASES[subcommand] || subcommand : null;
+  const raw = canonicalSub && SUBCOMMAND_HELP[canonicalSub] ? SUBCOMMAND_HELP[canonicalSub] : DRIVE_HELP_TEXT;
+  if (cliLabel === "hivra-drive") return raw;
+  return raw.replaceAll("hivra-drive", cliLabel);
+}
+
+function isLikelyDirectoryPathArg(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return false;
+  if (s === "." || s === ".." || s === "~") return true;
+  if (s.startsWith("/") || s.startsWith("./") || s.startsWith("../") || s.startsWith("~/") || s.startsWith("~\\")) {
+    return true;
+  }
+  if (/^[a-zA-Z]:[\\/]/.test(s)) return true;
+  return s.includes("/") || s.includes("\\");
+}
+
+function assertKnownFlagsForSubcommand(sub, flags, cliLabel, rawFlagNames = {}) {
+  const canonicalSub = SUBCOMMAND_ALIASES[sub] || sub;
+  const allowed = SUBCOMMAND_FLAGS[canonicalSub];
+  if (!allowed) return;
+  for (const key of Object.keys(flags)) {
+    if (GLOBAL_FLAGS.has(key) || allowed.has(key)) continue;
+    const displayFlag = rawFlagNames[key] || (key.length === 1 ? `-${key}` : `--${key}`);
+    const helpCmd = canonicalSub === "help" ? `${cliLabel} --help` : `${cliLabel} ${canonicalSub} --help`;
+    throw new DriveError({
+      code: "unknown_flag",
+      status: 400,
+      exitCode: DRIVE_EXIT_CODES.VALIDATION,
+      message: `Unknown flag "${displayFlag}"${canonicalSub !== "help" ? ` for "${canonicalSub}"` : ""}. Run \`${helpCmd}\` for usage.`,
+      details: { flag: displayFlag, subcommand: canonicalSub },
+    });
+  }
+}
+
+const KNOWN_VALUE_FLAGS = new Set([
+  "path",
+  "remote",
+  "drive",
+  "provider",
+  "endpoint",
+  "region",
+  "auth-fd",
+  "wait",
+  "min-rev",
+  "start-line",
+  "line-count",
+  "content",
+  "patch-mode",
+  "base-rev",
+  "actor",
+  "mode",
+  "glob",
+  "max",
+  "limit",
+  "resolve",
+  "keep",
+  "ttl",
+  "note",
+  "count",
+  "id",
+  "folder",
+  "access",
+  "name",
+  "out",
+  "host",
+  "port",
+  "data-dir",
+  "storage",
+  "storage-endpoint",
+  "storage-region",
+  "auth-token-env",
+  "auth-token-fd",
+]);
+
+function parseStrictBoolValue(rawVal, flagName) {
+  const norm = String(rawVal || "").trim().toLowerCase();
+  if (norm === "true" || norm === "1") return true;
+  if (norm === "false" || norm === "0") return false;
+  throw new DriveError({
+    code: "validation_error",
+    status: 400,
+    exitCode: DRIVE_EXIT_CODES.VALIDATION,
+    message: `Boolean flag "--${flagName}" expects true or false, got "${rawVal}".`,
+  });
 }
 
 export function parseDriveArgs(argv) {
   const positionals = [];
   const flags = {};
+  const rawFlagNames = {};
+  const parseErrors = [];
+  let afterDoubleDash = false;
   for (let i = 0; i < argv.length; i += 1) {
     const tok = argv[i];
+    if (afterDoubleDash) {
+      positionals.push(tok);
+      continue;
+    }
+    if (tok === "--") {
+      afterDoubleDash = true;
+      continue;
+    }
     if (tok === "-h") {
       flags.help = true;
+      rawFlagNames.help = "-h";
       continue;
     }
     if (tok === "-v") {
       flags.version = true;
+      rawFlagNames.version = "-v";
       continue;
     }
     if (tok.startsWith("--")) {
       const body = tok.slice(2);
       const eqIdx = body.indexOf("=");
       if (eqIdx !== -1) {
-        flags[body.slice(0, eqIdx)] = body.slice(eqIdx + 1);
+        const key = body.slice(0, eqIdx);
+        const val = body.slice(eqIdx + 1);
+        rawFlagNames[key] = `--${key}`;
+        if (BOOL_FLAGS.has(key)) {
+          try {
+            flags[key] = parseStrictBoolValue(val, key);
+          } catch (err) {
+            parseErrors.push(err);
+          }
+        } else {
+          flags[key] = val;
+        }
       } else if (BOOL_FLAGS.has(body)) {
         flags[body] = true;
-      } else if (i + 1 < argv.length && !argv[i + 1].startsWith("--")) {
-        flags[body] = argv[i + 1];
-        i += 1;
+        rawFlagNames[body] = `--${body}`;
+      } else if (KNOWN_VALUE_FLAGS.has(body)) {
+        rawFlagNames[body] = `--${body}`;
+        const nextTok = i + 1 < argv.length ? argv[i + 1] : undefined;
+        if (nextTok === undefined || nextTok.startsWith("--") || /^-[a-zA-Z]/.test(nextTok)) {
+          parseErrors.push(
+            new DriveError({
+              code: "validation_error",
+              status: 400,
+              exitCode: DRIVE_EXIT_CODES.VALIDATION,
+              message: `Flag "--${body}" requires a value.`,
+            }),
+          );
+        } else {
+          flags[body] = nextTok;
+          i += 1;
+        }
       } else {
-        flags[body] = true;
+        rawFlagNames[body] = `--${body}`;
+        if (i + 1 < argv.length && !argv[i + 1].startsWith("--")) {
+          flags[body] = argv[i + 1];
+          i += 1;
+        } else {
+          flags[body] = true;
+        }
       }
+    } else if (/^-[a-zA-Z][a-zA-Z0-9_-]*(?:=.*)?$/.test(tok)) {
+      const eqIdx = tok.indexOf("=");
+      const rawName = eqIdx === -1 ? tok : tok.slice(0, eqIdx);
+      const key = rawName.slice(1);
+      flags[key] = eqIdx === -1 ? true : tok.slice(eqIdx + 1);
+      rawFlagNames[key] = rawName;
     } else {
       positionals.push(tok);
     }
   }
-  return { positionals, flags };
+  return { positionals, flags, rawFlagNames, parseErrors };
 }
 
-function writeEnvelope(stdout, command, data, { json, humanLines = [], scrubFn = scrubDriveErrorText }) {
+function deriveSlugFromDirectoryPath(absMountPath) {
+  const base = path.basename(absMountPath);
+  const cleaned = String(base || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 64);
+  return cleaned && /^[a-z0-9]/.test(cleaned) ? cleaned : "my-workspace";
+}
+
+function writeEnvelope(stdout, command, data, { json, ok = true, humanLines = [], scrubFn = scrubDriveErrorText }) {
   if (json) {
-    stdout.write(`${scrubFn(JSON.stringify({ ok: true, command, data }))}\n`);
+    stdout.write(`${scrubFn(JSON.stringify({ ok: Boolean(ok), command, data }))}\n`);
   } else if (humanLines.length > 0) {
     stdout.write(`${humanLines.join("\n")}\n`);
   } else {
@@ -324,35 +877,67 @@ export async function runStandaloneDriveCli(
     fetchImpl = globalThis.fetch,
     execFileImpl = undefined,
     promptFn = null,
-    commandPrefix = "drive",
+    commandPrefix = "hivra-drive",
     standaloneBinPath = null,
     linkHandler = null,
     scrubFn = scrubDriveErrorText,
   } = {},
 ) {
-  const { positionals, flags } = parseDriveArgs(argv);
+  const { positionals, flags, rawFlagNames, parseErrors } = parseDriveArgs(argv);
+  const hasExplicitSub = positionals.length > 0;
   const sub = positionals[0] || "help";
   const json = Boolean(flags.json);
-  const cliLabel = commandPrefix === "hivra-drive" ? "hivra-drive" : "hivra drive";
+  const cliLabel = commandPrefix === "hivra drive" ? "hivra drive" : "hivra-drive";
   const ctx = { configRoot, homeDir, env, cwd };
-
-  if (flags.version || sub === "version" || sub === "--version") {
-    const version = readDrivePackageVersion();
-    writeEnvelope(stdout, `${commandPrefix}.version`, { name: cliLabel, version }, {
-      json,
-      scrubFn,
-      humanLines: [`${cliLabel} v${version}`],
-    });
-    return DRIVE_EXIT_CODES.OK;
-  }
-
-  if (flags.help || sub === "help" || sub === "--help") {
-    stdout.write(`${formatDriveHelpText(commandPrefix)}\n`);
-    return DRIVE_EXIT_CODES.OK;
-  }
 
   try {
     assertNoSecretCliFlags(flags);
+    if (parseErrors.length > 0) {
+      throw parseErrors[0];
+    }
+
+    if (flags.version || sub === "version" || sub === "--version") {
+      assertKnownFlagsForSubcommand("version", flags, cliLabel, rawFlagNames);
+      const version = readDrivePackageVersion();
+      writeEnvelope(stdout, `${commandPrefix}.version`, { name: cliLabel, version }, {
+        json,
+        scrubFn,
+        humanLines: [`${cliLabel} v${version}`],
+      });
+      return DRIVE_EXIT_CODES.OK;
+    }
+
+    if (flags.help || sub === "help" || sub === "--help") {
+      const helpTarget =
+        sub === "help" || sub === "--help"
+          ? positionals[1] || null
+          : hasExplicitSub
+            ? sub
+            : null;
+      if (helpTarget) {
+        const canonicalTarget = SUBCOMMAND_ALIASES[helpTarget] || helpTarget;
+        if (!SUBCOMMAND_HELP[canonicalTarget]) {
+          throw toDriveError({
+            code: "unknown_subcommand",
+            status: 400,
+            message: `Unknown drive command "${helpTarget}". Run \`${cliLabel} --help\` for usage.`,
+          });
+        }
+        assertKnownFlagsForSubcommand(
+          sub === "help" || sub === "--help" ? "help" : canonicalTarget,
+          flags,
+          cliLabel,
+          rawFlagNames,
+        );
+        stdout.write(`${formatDriveHelpText(commandPrefix, canonicalTarget)}\n`);
+        return DRIVE_EXIT_CODES.OK;
+      }
+      assertKnownFlagsForSubcommand("help", flags, cliLabel, rawFlagNames);
+      stdout.write(`${formatDriveHelpText(commandPrefix)}\n`);
+      return DRIVE_EXIT_CODES.OK;
+    }
+
+    assertKnownFlagsForSubcommand(sub, flags, cliLabel, rawFlagNames);
 
     switch (sub) {
       case "init": {
@@ -372,7 +957,29 @@ export async function runStandaloneDriveCli(
             message: "Cannot specify both --link and --no-link.",
           });
         }
-        const name = positionals[1] || "my-workspace";
+        const rawPos1 = String(positionals[1] || "").trim();
+        let name = rawPos1 || "my-workspace";
+        let mountPath = typeof flags.path === "string" ? flags.path : null;
+        if (!mountPath && isLikelyDirectoryPathArg(rawPos1)) {
+          const resolvedHome = path.resolve(homeDir || os.homedir());
+          const expanded =
+            rawPos1 === "~"
+              ? resolvedHome
+              : rawPos1.startsWith("~/") || rawPos1.startsWith("~\\")
+                ? path.join(resolvedHome, rawPos1.slice(2))
+                : rawPos1;
+          const resolvedMount = path.resolve(cwd, expanded);
+          if (resolvedMount === resolvedHome) {
+            throw new DriveError({
+              code: "validation_error",
+              status: 400,
+              exitCode: DRIVE_EXIT_CODES.VALIDATION,
+              message: `Refusing to scaffold Hivra Drive directly inside home directory "${resolvedHome}". Pass a subfolder path such as ~/HivraDrive/my-workspace.`,
+            });
+          }
+          mountPath = resolvedMount;
+          name = deriveSlugFromDirectoryPath(mountPath);
+        }
         const credentials =
           flags["auth-fd"] !== undefined
             ? readCredentialsFromFd(flags["auth-fd"])
@@ -381,7 +988,7 @@ export async function runStandaloneDriveCli(
               : null;
         const data = initDrive({
           name,
-          mountPath: typeof flags.path === "string" ? flags.path : null,
+          mountPath,
           remote: typeof flags.remote === "string" ? flags.remote : "local",
           encryption: flags.e2ee ? "e2ee" : "standard",
           noE2ee: Boolean(flags["no-e2ee"]),
@@ -393,7 +1000,7 @@ export async function runStandaloneDriveCli(
           ...ctx,
         });
         let finalData = data;
-        // Sloane P2-2: In interactive TTY mode (or when promptFn is supplied), `init --connect` without
+        // In interactive TTY mode (or when promptFn is supplied), `init --connect` without
         // `--remote` runs the interactive provider picker and connects the new drive immediately.
         const shouldInteractiveConnect =
           Boolean(flags.connect) &&
@@ -467,7 +1074,7 @@ export async function runStandaloneDriveCli(
           env,
           mode: "hivra-drive",
         }).filter((a) => a.detected);
-        const defaultLinkCmd = commandPrefix === "hivra-drive" ? "hivra-drive link" : "hivra drive link";
+        const defaultLinkCmd = `${cliLabel} link`;
         const invokeLink = (opts) =>
           typeof linkHandler === "function"
             ? linkHandler(opts)
@@ -601,7 +1208,7 @@ export async function runStandaloneDriveCli(
           } else {
             humanLines.push(
               `No coding agents detected yet. Installed universal skill at ${data.universalSkillPath}.`,
-              `Run \`${commandPrefix === "hivra-drive" ? "hivra-drive" : "hivra drive"} link <agent>\` anytime after installing an agent.`,
+              `Run \`${cliLabel} link <agent>\` anytime after installing an agent.`,
             );
           }
         } else {
@@ -853,7 +1460,7 @@ export async function runStandaloneDriveCli(
             code: "validation_error",
             status: 400,
             message:
-              "Usage: hivra drive remote set|show|clear-auth <hivra-cloud|s3://...|r2://...|sftp://...|file://...|webdavs://...|rclone://...|local> [--drive <slug>]",
+              `Usage: ${cliLabel} remote set|show|clear-auth <hivra-cloud|s3://...|r2://...|sftp://...|file://...|webdavs://...|rclone://...|local> [--drive <slug>]`,
           });
         }
         const remoteUrl = positionals[2];
@@ -913,8 +1520,11 @@ export async function runStandaloneDriveCli(
           data.state === "attention_needed"
             ? `attention needed (${data.unresolvedConflicts} conflicts, ${data.heldDeleteCount} deletes held)`
             : data.state;
+        const exitCode =
+          data.state === "attention_needed" ? DRIVE_EXIT_CODES.CONFLICT_OR_ATTENTION : DRIVE_EXIT_CODES.OK;
         writeEnvelope(stdout, `${commandPrefix}.status`, data, {
           json,
+          ok: exitCode === DRIVE_EXIT_CODES.OK,
           scrubFn,
           humanLines: [
             `Drive    : ${data.slug} (${data.remote}, ${data.encryption})`,
@@ -926,20 +1536,23 @@ export async function runStandaloneDriveCli(
               : []),
           ],
         });
-        return data.state === "attention_needed" ? DRIVE_EXIT_CODES.CONFLICT_OR_ATTENTION : DRIVE_EXIT_CODES.OK;
+        return exitCode;
       }
 
       case "sync": {
         const drive = typeof flags.drive === "string" ? flags.drive : positionals[1] || null;
         const data = await syncDrive({ drive, fetchImpl, execFileImpl, ...ctx });
+        const exitCode =
+          data.state === "attention_needed" ? DRIVE_EXIT_CODES.CONFLICT_OR_ATTENTION : DRIVE_EXIT_CODES.OK;
         writeEnvelope(stdout, `${commandPrefix}.sync`, data, {
           json,
+          ok: exitCode === DRIVE_EXIT_CODES.OK,
           scrubFn,
           humanLines: [
             `Synced "${data.slug}" (${data.state}) - reconciled ${data.reconciledCount}, pushed ${data.pushedCount}, pulled ${data.pulledCount}`,
           ],
         });
-        return data.state === "attention_needed" ? DRIVE_EXIT_CODES.CONFLICT_OR_ATTENTION : DRIVE_EXIT_CODES.OK;
+        return exitCode;
       }
 
       case "list":
@@ -983,15 +1596,22 @@ export async function runStandaloneDriveCli(
           content,
           patchMode: typeof flags["patch-mode"] === "string" ? flags["patch-mode"] : "replace",
           baseRev: typeof flags["base-rev"] === "string" ? flags["base-rev"] : null,
-          actorAgent: typeof flags.actor === "string" ? flags.actor : "cli",
+          actorAgent:
+            typeof flags.actor === "string"
+              ? flags.actor
+              : typeof env?.HIVRA_AGENT_NAME === "string" && env.HIVRA_AGENT_NAME.trim()
+                ? env.HIVRA_AGENT_NAME.trim()
+                : "cli",
           ...ctx,
         });
+        const exitCode = data.conflictId ? DRIVE_EXIT_CODES.CONFLICT_OR_ATTENTION : DRIVE_EXIT_CODES.OK;
         writeEnvelope(stdout, `${commandPrefix}.write`, data, {
           json,
+          ok: exitCode === DRIVE_EXIT_CODES.OK,
           scrubFn,
           humanLines: [`Wrote ${data.path} (${data.rev.slice(0, 11)}, ${data.mergeStrategy})`],
         });
-        return data.conflictId ? DRIVE_EXIT_CODES.CONFLICT_OR_ATTENTION : DRIVE_EXIT_CODES.OK;
+        return exitCode;
       }
 
       case "move":
@@ -1018,22 +1638,38 @@ export async function runStandaloneDriveCli(
           confirmBulkDelete: Boolean(flags["confirm-bulk-delete"]),
           ...ctx,
         });
+        const exitCode = data.held ? DRIVE_EXIT_CODES.CONFLICT_OR_ATTENTION : DRIVE_EXIT_CODES.OK;
         writeEnvelope(stdout, `${commandPrefix}.delete`, data, {
           json,
+          ok: exitCode === DRIVE_EXIT_CODES.OK,
           scrubFn,
           humanLines: data.held
             ? [
-                `Mass-delete breaker held ${data.heldCount} deletes (${data.heldBatchId}). Run \`hivra drive confirm-deletes\` or \`hivra drive undo-deletes\`.`,
+                `Mass-delete breaker held ${data.heldCount} deletes (${data.heldBatchId}). Run \`${cliLabel} confirm-deletes\` or \`${cliLabel} undo-deletes\`.`,
               ]
             : [`Moved ${data.deleted.length} file(s) to 30-day soft trash.`],
         });
-        return data.held ? DRIVE_EXIT_CODES.CONFLICT_OR_ATTENTION : DRIVE_EXIT_CODES.OK;
+        return exitCode;
       }
 
       case "search": {
+        if (flags.exact && flags.regex) {
+          throw new DriveError({
+            code: "conflicting_flags",
+            status: 400,
+            exitCode: DRIVE_EXIT_CODES.VALIDATION,
+            message: "Cannot specify both --exact and --regex.",
+          });
+        }
         const query = positionals[1];
         const drive = typeof flags.drive === "string" ? flags.drive : null;
-        const mode = flags.regex ? "regex" : typeof flags.mode === "string" ? flags.mode : "keyword";
+        const mode = flags.regex
+          ? "regex"
+          : flags.exact
+            ? "exact"
+            : typeof flags.mode === "string"
+              ? flags.mode
+              : "keyword";
         const data = searchDrive({
           drive,
           query,
@@ -1124,8 +1760,11 @@ export async function runStandaloneDriveCli(
           allowFilePath: true,
           ...ctx,
         });
+        const exitCode =
+          !resolveId && data.unresolvedCount > 0 ? DRIVE_EXIT_CODES.CONFLICT_OR_ATTENTION : DRIVE_EXIT_CODES.OK;
         writeEnvelope(stdout, `${commandPrefix}.conflicts`, data, {
           json,
+          ok: exitCode === DRIVE_EXIT_CODES.OK,
           scrubFn,
           humanLines: resolveId
             ? [`Resolved conflict ${data.conflictId} on ${data.path} (kept ${data.keep}) -> ${data.newRev.slice(0, 11)}`]
@@ -1133,7 +1772,73 @@ export async function runStandaloneDriveCli(
               ? ["No conflicts logged."]
               : data.conflicts.map((c) => `${c.id}  [${c.status}]  ${c.path}  (${c.mergeStrategy})`),
         });
-        return !resolveId && data.unresolvedCount > 0 ? DRIVE_EXIT_CODES.CONFLICT_OR_ATTENTION : DRIVE_EXIT_CODES.OK;
+        return exitCode;
+      }
+
+      case "claim": {
+        const relPath = positionals[1];
+        const drive = typeof flags.drive === "string" ? flags.drive : null;
+        const data = claimDrivePath({
+          drive,
+          path: relPath,
+          actor: typeof flags.actor === "string" ? flags.actor : null,
+          ttlSeconds: flags.ttl !== undefined ? Number(flags.ttl) : undefined,
+          note: typeof flags.note === "string" ? flags.note : null,
+          force: Boolean(flags.force),
+          ...ctx,
+        });
+        writeEnvelope(stdout, `${commandPrefix}.claim`, data, {
+          json,
+          scrubFn,
+          humanLines: [
+            `${data.renewed ? "Renewed" : "Claimed"} ${data.path} (${data.leaseId}, actor: ${data.actor}, expires: ${data.expiresAt})`,
+          ],
+        });
+        return DRIVE_EXIT_CODES.OK;
+      }
+
+      case "release": {
+        const target = positionals[1];
+        const drive = typeof flags.drive === "string" ? flags.drive : null;
+        const data = releaseDrivePath({
+          drive,
+          path: target,
+          actor: typeof flags.actor === "string" ? flags.actor : null,
+          force: Boolean(flags.force),
+          ...ctx,
+        });
+        writeEnvelope(stdout, `${commandPrefix}.release`, data, {
+          json,
+          scrubFn,
+          humanLines:
+            data.releasedCount === 0
+              ? ["No matching active lease found."]
+              : data.released.map((l) => `Released ${l.path} (${l.leaseId}, actor: ${l.actor})`),
+        });
+        return DRIVE_EXIT_CODES.OK;
+      }
+
+      case "leases": {
+        const pathFilter = positionals[1] || null;
+        const drive = typeof flags.drive === "string" ? flags.drive : null;
+        const data = listDriveLeases({
+          drive,
+          path: pathFilter,
+          includeExpired: Boolean(flags["include-expired"]),
+          ...ctx,
+        });
+        writeEnvelope(stdout, `${commandPrefix}.leases`, data, {
+          json,
+          scrubFn,
+          humanLines:
+            data.leases.length === 0
+              ? ["No active leases."]
+              : data.leases.map(
+                  (l) =>
+                    `${l.leaseId}  ${l.active ? "active" : "expired"}  ${l.path}  [${l.actor}]  expires ${l.expiresAt}${l.note ? `  (${l.note})` : ""}`,
+                ),
+        });
+        return DRIVE_EXIT_CODES.OK;
       }
 
       case "confirm-deletes": {
@@ -1240,6 +1945,7 @@ export async function runStandaloneDriveCli(
           storageRegion: typeof flags["storage-region"] === "string" ? flags["storage-region"] : null,
           storagePathStyle: flags["storage-path-style"] ? true : null,
           allowInsecureHttp: Boolean(flags["allow-insecure-http"]),
+          allowUnauthenticatedLoopback: Boolean(flags["allow-unauthenticated-loopback"]),
           fetchImpl,
           authTokenEnv: typeof flags["auth-token-env"] === "string" ? flags["auth-token-env"] : null,
           authTokenFd: flags["auth-token-fd"] !== undefined ? Number(flags["auth-token-fd"]) : null,
@@ -1247,8 +1953,13 @@ export async function runStandaloneDriveCli(
         });
         const info = await srv.listen();
         stdout.write(
-          `Hivra Drive sync server listening on ${info.url} (auth: ${srv.authRequired ? "required" : "loopback-only"}, storage: ${srv.storageMode})\n`,
+          `Hivra Drive sync server (HTTP-only) listening on ${info.url} (auth: ${srv.authRequired ? "required" : "unauthenticated-loopback"}, storage: ${srv.storageMode})\n`,
         );
+        if (srv.loopbackTokenFile) {
+          stdout.write(
+            `Loopback bearer token file (mode 0600): ${srv.loopbackTokenFile}\n`,
+          );
+        }
         await new Promise((resolve) => {
           const stop = () => void srv.close().finally(resolve);
           process.once("SIGINT", stop);
@@ -1259,8 +1970,20 @@ export async function runStandaloneDriveCli(
 
       case "watch": {
         const drive = typeof flags.drive === "string" ? flags.drive : positionals[1] || null;
-        const watcher = startDriveWatcher({ drive, ...ctx });
-        stdout.write(`Watching Hivra Drive "${watcher.slug}" at ${watcher.mountPath}\n`);
+        const remoteSync = !flags["no-remote-sync"];
+        const watcher = startDriveWatcher({
+          drive,
+          remoteSync,
+          fetchImpl,
+          execFileImpl,
+          onError: (err) => {
+            stderr.write(`${scrubFn(err instanceof Error ? err.message : String(err))}\n`);
+          },
+          ...ctx,
+        });
+        stdout.write(
+          `Watching Hivra Drive "${watcher.slug}" at ${watcher.mountPath} (remote sync: ${remoteSync ? "enabled" : "disabled"})\n`,
+        );
         await new Promise((resolve) => {
           const stop = () => {
             watcher.close();
@@ -1270,6 +1993,73 @@ export async function runStandaloneDriveCli(
           process.once("SIGTERM", stop);
         });
         return DRIVE_EXIT_CODES.OK;
+      }
+
+      case "daemon": {
+        const action = (positionals[1] || "status").toLowerCase();
+        const drive = typeof flags.drive === "string" ? flags.drive : positionals[2] || null;
+        if (action === "install") {
+          const data = installDriveDaemon({
+            drive,
+            remoteSync: !flags["no-remote-sync"],
+            dryRun: Boolean(flags["dry-run"]),
+            binPath: standaloneBinPath,
+            platform,
+            execFileImpl,
+            ...ctx,
+          });
+          writeEnvelope(stdout, `${commandPrefix}.daemon.install`, data, {
+            json,
+            scrubFn,
+            humanLines: [
+              `${data.dryRun ? "[dry-run] Would install" : "Installed"} ${data.manager} service (${data.label}) at ${data.serviceFile}`,
+              `  Command: ${data.command.join(" ")}`,
+              ...(data.activationError ? [`  Note: service file written, activation reported: ${data.activationError}`] : []),
+            ],
+          });
+          return DRIVE_EXIT_CODES.OK;
+        }
+        if (action === "status") {
+          const data = getDriveDaemonStatus({
+            drive,
+            platform,
+            execFileImpl,
+            ...ctx,
+          });
+          writeEnvelope(stdout, `${commandPrefix}.daemon.status`, data, {
+            json,
+            scrubFn,
+            humanLines: [
+              `Daemon (${data.manager}) for "${data.slug}": ${data.installed ? (data.running ? "running" : `installed (${data.detail})`) : "not installed"}`,
+              `  Service: ${data.serviceFile}`,
+            ],
+          });
+          return DRIVE_EXIT_CODES.OK;
+        }
+        if (action === "stop") {
+          const data = stopDriveDaemon({
+            drive,
+            remove: Boolean(flags.remove),
+            platform,
+            execFileImpl,
+            ...ctx,
+          });
+          writeEnvelope(stdout, `${commandPrefix}.daemon.stop`, data, {
+            json,
+            scrubFn,
+            humanLines: [
+              `Stopped ${data.manager} service (${data.label})${data.removed ? " and removed service file" : ""}.`,
+              ...(data.warning ? [`  Note: ${data.warning}`] : []),
+            ],
+          });
+          return DRIVE_EXIT_CODES.OK;
+        }
+        throw new DriveError({
+          code: "validation_error",
+          status: 400,
+          exitCode: DRIVE_EXIT_CODES.VALIDATION,
+          message: `Usage: ${cliLabel} daemon install|status|stop [slug] [--drive <slug>] [--no-remote-sync] [--remove] [--dry-run] [--json]`,
+        });
       }
 
       case "mcp": {
@@ -1289,8 +2079,10 @@ export async function runStandaloneDriveCli(
           universalSkillPath: agentLinks.universalSkillPath,
           ...(agentLinks.nextCommand ? { nextCommand: agentLinks.nextCommand } : {}),
         };
+        const exitCode = data.allHealthy ? DRIVE_EXIT_CODES.OK : DRIVE_EXIT_CODES.CONFLICT_OR_ATTENTION;
         writeEnvelope(stdout, `${commandPrefix}.doctor`, data, {
           json,
+          ok: exitCode === DRIVE_EXIT_CODES.OK,
           scrubFn,
           humanLines: [
             `Hivra Drive Doctor (${data.driveCount} drive(s), ${data.allHealthy ? "all healthy" : "attention needed"})`,
@@ -1304,7 +2096,7 @@ export async function runStandaloneDriveCli(
             `  - Cross-folder skill: ${data.skillInstalled ? `installed (${data.universalSkillPath})` : `missing (run: ${agentLinks.nextCommand})`}`,
           ],
         });
-        return data.allHealthy ? DRIVE_EXIT_CODES.OK : DRIVE_EXIT_CODES.CONFLICT_OR_ATTENTION;
+        return exitCode;
       }
 
       default:

@@ -16,12 +16,14 @@ import { sha256Hex } from "../store.mjs";
 import { createCasObjectRemoteDriver } from "./object-cas-core.mjs";
 import {
   assertSafeRemoteEndpoint,
+  assertSafeRemoteEndpointResolved,
   collapseSlashes,
   createBoundedTimeoutSignal,
   isAbortOrTimeoutError,
   MAX_REMOTE_BLOB_BYTES,
   MAX_REMOTE_JSON_BYTES,
   parseRemoteUri,
+  pinnedNodeFetch,
   readBoundedResponseBuffer,
   resolveFetchTimeoutMs,
   stripLeadingSlashes,
@@ -349,9 +351,11 @@ export function createS3ObjectStore({
   allowInsecureHttp = false,
   timeoutMs = null,
   fetchImpl = globalThis.fetch,
+  lookupImpl = undefined,
   env = process.env,
 } = {}) {
   const effectiveTimeoutMs = resolveFetchTimeoutMs(timeoutMs, env);
+  const shouldVerifyDns = fetchImpl === globalThis.fetch || typeof lookupImpl === "function";
   let resolvedBucket = bucket;
   let resolvedPrefix = prefix;
   let resolvedProvider = provider;
@@ -438,6 +442,14 @@ export function createS3ObjectStore({
   }
 
   async function s3Fetch(method, url, { headers = {}, body = Buffer.alloc(0), signal = null } = {}) {
+    let resolvedDns = null;
+    if (shouldVerifyDns) {
+      resolvedDns = await assertSafeRemoteEndpointResolved(url, {
+        allowInsecureHttp: cfg.allowInsecureHttp,
+        label: `S3 endpoint for ${cfg.provider}://${cfg.bucket}`,
+        ...(lookupImpl ? { lookupImpl } : {}),
+      });
+    }
     const signed = signS3Request({
       method,
       url,
@@ -450,15 +462,20 @@ export function createS3ObjectStore({
       service: "s3",
     });
 
+    const reqInit = {
+      method,
+      redirect: "error",
+      signal: createBoundedTimeoutSignal(effectiveTimeoutMs, signal),
+      headers: signed.headers,
+      ...(method === "GET" || method === "HEAD" ? {} : { body }),
+    };
+
     let resp;
     try {
-      resp = await fetchImpl(url.href, {
-        method,
-        redirect: "error",
-        signal: createBoundedTimeoutSignal(effectiveTimeoutMs, signal),
-        headers: signed.headers,
-        ...(method === "GET" || method === "HEAD" ? {} : { body }),
-      });
+      resp =
+        fetchImpl === globalThis.fetch && resolvedDns
+          ? await pinnedNodeFetch(url.href, reqInit, { addresses: resolvedDns.addresses })
+          : await fetchImpl(url.href, reqInit);
     } catch (err) {
       if (isAbortOrTimeoutError(err)) {
         throw new DriveError({
@@ -597,6 +614,7 @@ export function createS3RemoteDriver({
   remoteAuth = {},
   timeoutMs = null,
   fetchImpl = globalThis.fetch,
+  lookupImpl = undefined,
   env = process.env,
 } = {}) {
   const store = createS3ObjectStore({
@@ -607,6 +625,7 @@ export function createS3RemoteDriver({
     allowInsecureHttp: Boolean(remoteAuth?.allowInsecureHttp),
     timeoutMs,
     fetchImpl,
+    lookupImpl,
     env,
   });
   return createCasObjectRemoteDriver(store, {

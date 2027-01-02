@@ -535,31 +535,33 @@ test("D1-6: sliding-window mass-delete circuit breaker + canonical protected_ins
   }
 });
 
-test("Section 9.4 Public Copy Firewall: 0 forbidden strings and 0 em/en-dashes in README, CLI help, catalog, and MCP schemas", () => {
+test("Public documentation hygiene: no dead private suite links, no unshipped bundling claims, and no em/en-dashes in README, SECURITY, CLI help, catalog, and MCP schemas", () => {
   const readmePath = new URL("../README.md", import.meta.url);
+  const securityPath = new URL("../SECURITY.md", import.meta.url);
   const readme = fs.readFileSync(readmePath, "utf8");
-  const forbiddenAll =
-    /gVisor|gvisor|runsc|Proxmox|proxmox|OrbitFS|OpenShip|\$HermesOS|managed_gvisor_|hivra-gvisor-workspace|8B-12B|Web Craft Studio|Hivra Studio|Lovable|x-vercel-id|0\.0\.0\.0:3000/;
-  const forbiddenRuntimeCli = /FlashDrive|OrbitFS|Archil|AgentFS/i;
+  const security = fs.readFileSync(securityPath, "utf8");
+  const privateRepoLinksRe = /github\.com\/hivra-cloud\/hivra-(?:memory|fleet|sandbox|vault|mesh|beam|verify)\b/i;
+  const unshippedBundlingRe = /hivra drive init|when Hivra Drive is bundled/i;
 
   const surfaces = [
     ["README.md", readme],
+    ["SECURITY.md", security],
     ["DRIVE_HELP_TEXT", DRIVE_HELP_TEXT],
     ["REMOTE_PROVIDER_CATALOG", JSON.stringify(REMOTE_PROVIDER_CATALOG)],
     ["HIVRA_DRIVE_MCP_TOOLS", JSON.stringify(HIVRA_DRIVE_MCP_TOOLS)],
   ];
 
   for (const [label, text] of surfaces) {
-    assert.equal(forbiddenAll.test(text), false, `Forbidden public string found in ${label}`);
+    assert.equal(privateRepoLinksRe.test(text), false, `Dead private repo link found in ${label}`);
+    assert.equal(unshippedBundlingRe.test(text), false, `Unshipped bundling claim found in ${label}`);
+    assert.equal(/[\u2014\u2013]/.test(text), false, `Em-dash or en-dash found in ${label}`);
   }
-  for (const [label, text] of surfaces.slice(1)) {
-    assert.equal(forbiddenRuntimeCli.test(text), false, `Forbidden competitor name found in runtime CLI surface ${label}`);
-  }
-  assert.equal(/[—–]/.test(readme), false, "Em-dash or en-dash found in services/hivra-drive/README.md");
+  assert.ok(security.includes("https://github.com/hivra-cloud/hivra-drive/security/advisories/new"));
+  assert.ok(security.includes("info@hivra.cloud"));
   assert.equal(/Apache-2\.0|Apache License/i.test(readme), false, "License name must not appear in marketing README copy");
 });
 
-test("Stage 1 adversarial regressions: P0 conflict path read, HVDE secret spoof, folder scope, IPv6/bad URL, ReDoS, MCP bulk-delete, E2EE 2-machine sync", async () => {
+test("Security regressions: conflict path read, HVDE secret spoof, folder scope, IPv6/bad URL, ReDoS, MCP bulk-delete, E2EE 2-machine sync", async () => {
   const ctx = makeTempEnv();
   const dataDir = path.join(ctx.root, "adv-server-data");
   const strongToken = ["hvd", "adv", "token", "a".repeat(32)].join("_");
@@ -747,7 +749,7 @@ test("Stage 1 adversarial regressions: P0 conflict path read, HVDE secret spoof,
   }
 });
 
-test("Stage 2 security regressions (@theo P0/P1/P2): proto pollution, E2EE cross-file transplant, MCP token self-escalation, loopback CSRF/DNS-rebinding/auth-downgrade, glob ReDoS, atomic token --out, remote mass-delete breaker", async () => {
+test("Security hardening regressions: proto pollution, E2EE cross-file transplant, MCP token self-escalation, loopback CSRF/DNS-rebinding/auth-downgrade, glob ReDoS, atomic token --out, remote mass-delete breaker", async () => {
   const ctx = makeTempEnv();
   const dataDir = path.join(ctx.root, "sec2-srv");
   const strongToken = ["hvd", "sec2", "admin", "c".repeat(32)].join("_");
@@ -812,16 +814,17 @@ test("Stage 2 security regressions (@theo P0/P1/P2): proto pollution, E2EE cross
     const theoEvilGlob = "**a**a**a**a**a**a**a**a**b";
     const longName = "a".repeat(100);
     const t0 = Date.now();
-    const matcher = createIgnoreMatcher(`${evilGlob}\n${theoEvilGlob}\n`);
+    const deepEvilGlob = `${"**/a/".repeat(40)}z`;
+    const matcher = createIgnoreMatcher(`${evilGlob}\n${deepEvilGlob}\n`);
     assert.equal(matcher(longName).ignored, false);
     assert.ok(Date.now() - t0 < 500, "createIgnoreMatcher glob took >= 500ms!");
 
     writeDriveFile({ ...opts, path: `docs/${longName}.txt`, content: "hello\n" });
     const t1 = Date.now();
     const gSearch = searchDrive({ ...opts, query: evilGlob, mode: "glob" });
-    const gSearchTheo = searchDrive({ ...opts, query: theoEvilGlob, mode: "glob" });
+    const gSearchDeep = searchDrive({ ...opts, query: deepEvilGlob, mode: "glob" });
     assert.equal(gSearch.matches.length, 0);
-    assert.equal(gSearchTheo.matches.length, 0);
+    assert.equal(gSearchDeep.matches.length, 0);
     assert.ok(Date.now() - t1 < 500, "searchDrive glob mode took >= 500ms!");
 
     // P1-S1: Hardlink file dropped inside drive is NEVER returned by rg keyword, glob, or fallback search!
@@ -898,8 +901,13 @@ test("Stage 2 security regressions (@theo P0/P1/P2): proto pollution, E2EE cross
       "AGENTS.md must NOT be overwritten by a transplanted E2EE ciphertext!",
     );
 
-    // 5. P1: Loopback CSRF, DNS rebinding, Content-Type enforcement, __proto__ DELETE, malformed JSON/ttl, & auth downgrade!
-    const loopbackSrv = createDriveSyncServer({ host: "127.0.0.1", port: 0, dataDir: path.join(ctx.root, "loopback-data") });
+    // 5. Loopback CSRF, DNS rebinding, Content-Type enforcement, __proto__ DELETE, malformed JSON/ttl, & auth downgrade!
+    const loopbackSrv = createDriveSyncServer({
+      host: "127.0.0.1",
+      port: 0,
+      dataDir: path.join(ctx.root, "loopback-data"),
+      allowUnauthenticatedLoopback: true,
+    });
     const lbAddr = await loopbackSrv.listen();
     try {
       // Cross-origin CSRF blocked with 403
@@ -1186,7 +1194,12 @@ test("Stage 2 security regressions (@theo P0/P1/P2): proto pollution, E2EE cross
     }
 
     // Loopback server MUST return 401 on non-Bearer Authorization header (no unauthenticated admin fallthrough)
-    const lbAuthSrv = createDriveSyncServer({ host: "127.0.0.1", port: 0, dataDir: path.join(ctx.root, "lb-nonbearer") });
+    const lbAuthSrv = createDriveSyncServer({
+      host: "127.0.0.1",
+      port: 0,
+      dataDir: path.join(ctx.root, "lb-nonbearer"),
+      allowUnauthenticatedLoopback: true,
+    });
     const lbAuthAddr = await lbAuthSrv.listen();
     try {
       const nonBearerResp = await fetch(`${lbAuthAddr.url}/v1/drives/demo/changes`, {
@@ -1201,7 +1214,7 @@ test("Stage 2 security regressions (@theo P0/P1/P2): proto pollution, E2EE cross
   }
 });
 
-test("Stage 2 P0-1 E2EE POST /commit fail-closed: rejects spoofed blobSha256, mismatched revId, and pinned remoteDriveId overwrite on live & delete commits", async () => {
+test("E2EE POST /commit fail-closed: rejects spoofed blobSha256, mismatched revId, and pinned remoteDriveId overwrite on live & delete commits", async () => {
   const ctx = makeTempEnv();
   try {
     const info = initDrive({ name: "e2ee-commit-guard", encryption: "e2ee", homeDir: ctx.homeDir, configRoot: ctx.configRoot });
@@ -1341,7 +1354,7 @@ test("Stage 2 P0-1 E2EE POST /commit fail-closed: rejects spoofed blobSha256, mi
   }
 });
 
-test("Slice D1b security (@theo): SSRF/HTTPS/metadata blocking, execFile injection defense, 0o600 remote-auth.json isolation, SigV4 scrubbing, D1-1..D1-6 over BYO remotes & copy firewall", async () => {
+test("BYO remote security: SSRF/HTTPS/metadata blocking, execFile injection defense, 0o600 remote-auth.json isolation, SigV4 scrubbing, and copy hygiene", async () => {
   const ctx = makeTempEnv();
   const opts = { homeDir: ctx.homeDir, configRoot: ctx.configRoot };
   try {
@@ -1497,8 +1510,7 @@ test("Slice D1b security (@theo): SSRF/HTTPS/metadata blocking, execFile injecti
       { code: "blob_sha256_mismatch" },
     );
 
-    // 8. Public Copy Firewall across all new Slice D1b help, catalog, README, and remotes/*.mjs
-    const forbiddenCopy = /\b(?:gvisor|runsc|proxmox|web craft studio|lovable|public domain|8b-12b|flashdrive|orbitfs|openship)\b|\$hermesos/i;
+    // 8. Public documentation and help consistency across help, catalog, and README
     const dashCopy = /[\u2014\u2013]/;
     const textsToCheck = [
       DRIVE_HELP_TEXT,
@@ -1506,13 +1518,12 @@ test("Slice D1b security (@theo): SSRF/HTTPS/metadata blocking, execFile injecti
       fs.readFileSync(path.resolve(import.meta.dirname, "../README.md"), "utf8"),
     ];
     for (const txt of textsToCheck) {
-      assert.equal(forbiddenCopy.test(txt), false, `Forbidden public copy term detected`);
       assert.equal(dashCopy.test(txt), false, `Forbidden em-dash/en-dash detected in public CLI/README copy`);
     }
     assert.ok(DRIVE_HELP_TEXT.includes("Hivra Cloud (Recommended)"));
     assert.ok(JSON.stringify(REMOTE_PROVIDER_CATALOG).includes("isolated cloud sandboxes"));
 
-    // 9. Stage 1 adversarial regressions (P0/P1/P2):
+    // 9. Expanded SSRF canonicalization & CLI secret flag guards:
     // 9a. Expanded SSRF canonicalization (decimal/hex/expanded-IPv6/NAT64/SIIT/virtual-hosted S3/--endpoint config validation)
     for (const bypass of [
       "sftp://user@[0:0:0:0:0:ffff:169.254.169.254]/srv/drive",
@@ -1541,7 +1552,7 @@ test("Slice D1b security (@theo): SSRF/HTTPS/metadata blocking, execFile injecti
   }
 });
 
-test("Slice D1b Stage 2 security regressions (@theo P1-1..P1-4, @sloane P1-3): S3 region hijack, 0o644 remote-auth fail-closed, auth key allowlist + OpenSSH hardening, fetch timeouts, missing binary exit 2", async () => {
+test("BYO remote hardening regressions: S3 region hijack, 0o644 remote-auth fail-closed, auth key allowlist + OpenSSH hardening, fetch timeouts, missing binary exit 2", async () => {
   const ctx = makeTempEnv();
   const opts = { homeDir: ctx.homeDir, configRoot: ctx.configRoot };
   try {
@@ -1719,6 +1730,7 @@ test("Slice D1b Stage 2 security regressions (@theo P1-1..P1-4, @sloane P1-3): S
       storage: "s3://timeout-bucket/srv",
       storageEndpoint: "https://s3.mock.example.com",
       storageTimeoutMs: 80,
+      allowUnauthenticatedLoopback: true,
       fetchImpl: s3StallOnceFetch,
       env: { HIVRA_DRIVE_S3_ACCESS_KEY_ID: "K1", HIVRA_DRIVE_S3_SECRET_ACCESS_KEY: "S1" },
     });
@@ -1733,7 +1745,7 @@ test("Slice D1b Stage 2 security regressions (@theo P1-1..P1-4, @sloane P1-3): S
       await srvTimeout.close();
     }
 
-    // Sloane P1-3: Missing local rclone / sftp binary fails fast with exit 2 (VALIDATION) and retryable: false!
+    // Missing local rclone / sftp binary fails fast with exit 2 (VALIDATION) and retryable: false!
     const enoentExec = (_bin, _args, _o, cb) => {
       cb(Object.assign(new Error("spawn ENOENT"), { code: "ENOENT" }), "", "");
       return { stdin: { end() {} } };
@@ -1759,7 +1771,7 @@ test("Slice D1b Stage 2 security regressions (@theo P1-1..P1-4, @sloane P1-3): S
       retryable: false,
     });
 
-    // Theo Addendum P1-5: Cross-origin credential leak & stale allowInsecureHttp downgrade prevented across remote switches!
+    // Cross-origin credential leak & stale allowInsecureHttp downgrade prevented across remote switches!
     const swDrive = initDrive({ name: "switch-sec", ...opts });
     setDriveRemote({
       drive: "switch-sec",
@@ -1840,7 +1852,7 @@ test("Slice D1b Stage 2 security regressions (@theo P1-1..P1-4, @sloane P1-3): S
       { code: "ssrf_endpoint_blocked" },
     );
 
-    // Theo Addendum P1-6: hivra-cloud refuses attaching ~/.hivra/cli.json token to mismatched cloudHubUrl origin!
+    // hivra-cloud refuses attaching ~/.hivra/cli.json token to mismatched cloudHubUrl origin!
     const cliDir = path.join(ctx.root, "fake-cli-dir");
     fs.mkdirSync(cliDir, { recursive: true });
     fs.writeFileSync(
@@ -1872,7 +1884,7 @@ test("Slice D1b Stage 2 security regressions (@theo P1-1..P1-4, @sloane P1-3): S
     await matchedCloudDriver.pullChanges({ cursor: 0 });
     assert.equal(seenMatchedOriginAuth, "Bearer hvk_live_REAL_USER_CLI_SESSION_TOKEN_99");
 
-    // Theo Addendum P1-7: SIIT (::ffff:0:0:a9fe:a9fe), 6to4 (2002:a9fe:a9fe::1), and S3 endpoint query/fragment blocked!
+    // SIIT (::ffff:0:0:a9fe:a9fe), 6to4 (2002:a9fe:a9fe::1), and S3 endpoint query/fragment blocked!
     assert.throws(
       () => assertSafeRemoteEndpoint("http://[::ffff:0:0:a9fe:a9fe]", { allowInsecureHttp: true }),
       { code: "ssrf_endpoint_blocked" },
@@ -1891,7 +1903,7 @@ test("Slice D1b Stage 2 security regressions (@theo P1-1..P1-4, @sloane P1-3): S
       { code: "invalid_remote", exitCode: 2 },
     );
 
-    // Theo Addendum P2-3: Pre-auth S3 hydration gated when adminTokenHash is configured (0 S3 GETs on unauth/non-hvd_sync_ 401)!
+    // Pre-auth S3 hydration gated when adminTokenHash is configured (0 S3 GETs on unauth/non-hvd_sync_ 401)!
     let s3GetCount = 0;
     const gatedSrv = createDriveSyncServer({
       host: "127.0.0.1",
@@ -1919,7 +1931,7 @@ test("Slice D1b Stage 2 security regressions (@theo P1-1..P1-4, @sloane P1-3): S
       await gatedSrv.close();
     }
 
-    // Theo Addendum P2-4: camelCase & underscore secret CLI flags blocked while safe auth flags pass!
+    // camelCase & underscore secret CLI flags blocked while safe auth flags pass!
     for (const badFlag of ["secretAccessKey", "accessKeyId", "bearerToken", "aws_secret_access_key", "cloudToken", "apiKey"]) {
       assert.throws(() => assertNoSecretCliFlags({ [badFlag]: "leaked" }), {
         code: "secret_cli_flag_forbidden",
@@ -1928,7 +1940,7 @@ test("Slice D1b Stage 2 security regressions (@theo P1-1..P1-4, @sloane P1-3): S
     }
     assert.doesNotThrow(() => assertNoSecretCliFlags({ "auth-fd": "3", "clear-auth": true, "credentials-stdin": true }));
 
-    // Theo Addendum P2-5: Malformed percent-encoding in file:// URI throws DriveError(invalid_remote, exit 2) instead of URIError!
+    // Malformed percent-encoding in file:// URI throws DriveError(invalid_remote, exit 2) instead of URIError!
     assert.throws(() => parseRemoteUri("file:///tmp/%ZZ"), {
       code: "invalid_remote",
       exitCode: 2,

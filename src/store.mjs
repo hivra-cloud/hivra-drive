@@ -361,7 +361,7 @@ export function resolveDriveRecord(configRoot, driveRef = null, { cwd = process.
       code: "drive_not_found",
       status: 404,
       exitCode: DRIVE_EXIT_CODES.VALIDATION,
-      message: `Drive "${driveRef}" not found. Run \`hivra drive init <name>\` or \`hivra drive status\`.`,
+      message: `Drive "${driveRef}" not found. Run \`hivra-drive init <name>\` or \`hivra-drive status\`.`,
     });
   }
 
@@ -379,7 +379,7 @@ export function resolveDriveRecord(configRoot, driveRef = null, { cwd = process.
       code: "no_drives_configured",
       status: 404,
       exitCode: DRIVE_EXIT_CODES.VALIDATION,
-      message: "No drives configured yet. Run `hivra drive init my-workspace` to create one.",
+      message: "No drives configured yet. Run `hivra-drive init my-workspace` to create one.",
     });
   }
   throw new DriveError({
