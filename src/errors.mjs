@@ -136,7 +136,12 @@ export function toDriveError(err) {
   if (err instanceof DriveError || err?.isDriveError) return err;
   const code = typeof err?.code === "string" ? err.code : "drive_error";
   const status = typeof err?.status === "number" ? err.status : 400;
-  const message = err instanceof Error ? err.message : String(err);
+  const message =
+    err instanceof Error
+      ? err.message
+      : typeof err?.message === "string" && err.message.length > 0
+        ? err.message
+        : String(err);
   if (code === "ECONNREFUSED" || code === "ENOTFOUND" || code === "ETIMEDOUT" || code === "EAI_AGAIN") {
     return new DriveError({
       code: "remote_unreachable",
