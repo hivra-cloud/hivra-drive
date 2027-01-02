@@ -473,7 +473,7 @@ test("D2-5 E2EE crypto primitive: HKDF-SHA256 + random 96-bit IV + canonical JSO
   assert.ok(diff.includes("-b") && diff.includes("+c"));
 });
 
-test("Stage 2 backend regressions (P0): concurrent create merge, E2EE 409 CAS retry, interleaved push cursor & server-merged convergence", async () => {
+test("Backend sync regressions: concurrent create merge, E2EE 409 CAS retry, interleaved push cursor & server-merged convergence", async () => {
   const ctx = makeTempEnv();
   const dataDir = path.join(ctx.root, "sync-srv");
   const strongToken = ["hvd", "stage2", "admin", "b".repeat(32)].join("_");
@@ -630,7 +630,7 @@ test("Stage 2 backend regressions (P0): concurrent create merge, E2EE 409 CAS re
   }
 });
 
-test("Stage 2 backend regressions (P1 & P2): diff3 adjacent edit, lock ownership & 0-byte recovery, case-only move, case-collision non-brick, echoCache same-tick, history/conflict/YAML/Markdown guards", async () => {
+test("Backend engine regressions: diff3 adjacent edit, lock ownership & 0-byte recovery, case-only move, case-collision non-brick, echoCache same-tick, history/conflict/YAML/Markdown guards", async () => {
   // 1. mergeTextDiff3 preserves adjacent non-overlapping edits after a conflict cluster
   const m1 = mergeTextDiff3("L0\nL1\nL2\n", "O0\nO1\nL2\n", "T0\nL1\nT2\n");
   assert.equal(m1.hasConflict, true);
@@ -769,7 +769,7 @@ test("Stage 2 backend regressions (P1 & P2): diff3 adjacent edit, lock ownership
   }
 });
 
-test("Stage 2 Pass 2 sync regressions (@quinn P1-A, P1-B, P2): interrupted two-round sync, multi-retry E2EE CAS, case-only rename roundtrip, and E2EE commit digest mismatch fail-closed", async () => {
+test("Sync convergence regressions: interrupted two-round sync, multi-retry E2EE CAS, case-only rename roundtrip, and E2EE commit digest mismatch fail-closed", async () => {
   const ctx = makeTempEnv();
   const strongToken = ["hvd", "pass2", "admin", "p".repeat(32)].join("_");
   const srv = createDriveSyncServer({
@@ -1041,7 +1041,7 @@ test("Stage 2 Pass 2 sync regressions (@quinn P1-A, P1-B, P2): interrupted two-r
 });
 
 // ---------------------------------------------------------------------------
-// Slice D1b (#1048): Pluggable BYO Storage Drivers — S3 SigV4 CAS, serve --storage,
+// Pluggable BYO Storage Drivers: S3 SigV4 CAS, serve --storage,
 // file:// NAS, sftp://, webdav://, rclone:// DAG union merge, and hivra-cloud
 // ---------------------------------------------------------------------------
 
@@ -1115,7 +1115,7 @@ function createInMemoryMockS3Fetch({ injectOnce412OnHeadPut = false } = {}) {
   return { fetchImpl, objects, seenAuthHeaders, seenPreconditions };
 }
 
-test("Slice D1b #2: S3-compatible SigV4 driver (all 7 schemes), If-None-Match blobs, If-Match 412 CAS merge, E2EE & serve --storage s3://", async () => {
+test("BYO storage S3: S3-compatible SigV4 driver (all 7 schemes), If-None-Match blobs, If-Match 412 CAS merge, E2EE & serve --storage s3://", async () => {
   const ctx = makeTempEnv();
   try {
     // 1. All 7 S3-compatible schemes parse cleanly
@@ -1231,6 +1231,7 @@ test("Slice D1b #2: S3-compatible SigV4 driver (all 7 schemes), If-None-Match bl
       dataDir: srvDir1,
       storage: "s3://serve-bucket/prod",
       storageEndpoint: "https://s3.mock.example.com",
+      allowUnauthenticatedLoopback: true,
       fetchImpl: srvS3.fetchImpl,
       env: s3Env,
     });
@@ -1257,6 +1258,7 @@ test("Slice D1b #2: S3-compatible SigV4 driver (all 7 schemes), If-None-Match bl
       dataDir: srvDir2,
       storage: "s3://serve-bucket/prod",
       storageEndpoint: "https://s3.mock.example.com",
+      allowUnauthenticatedLoopback: true,
       fetchImpl: srvS3.fetchImpl,
       env: s3Env,
     });
@@ -1278,7 +1280,7 @@ test("Slice D1b #2: S3-compatible SigV4 driver (all 7 schemes), If-None-Match bl
   }
 });
 
-test("Slice D1b #3 & #4: file:// NAS, sftp:// mock execFile, webdav:// ETag CAS, rclone:// lockless DAG union merge & hivra-cloud default", async () => {
+test("BYO storage remotes: file:// NAS, sftp:// mock execFile, webdav:// ETag CAS, rclone:// lockless DAG union merge & hivra-cloud default", async () => {
   const ctx = makeTempEnv();
   try {
     // 1. file:// mounted NAS 2-machine concurrent sync & auto-merge
@@ -1534,7 +1536,7 @@ test("Slice D1b #3 & #4: file:// NAS, sftp:// mock execFile, webdav:// ETag CAS,
   }
 });
 
-test("Slice D1b Stage 1 adversarial regressions (P0/P1): S3-backed serve post-restart durability & token revocation, SigV4 non-double-encoding, virtual-hosted SSRF, orphan CAS events, rclone topo sort, WebDAV 409 fail-closed", async () => {
+test("BYO storage durability regressions: S3-backed serve post-restart durability & token revocation, SigV4 non-double-encoding, virtual-hosted SSRF, orphan CAS events, rclone topo sort, WebDAV 409 fail-closed", async () => {
   const ctx = makeTempEnv();
   try {
     // 1. P1-5: SigV4 does NOT double-encode %20 in prefix paths
@@ -1720,7 +1722,7 @@ test("Slice D1b Stage 1 adversarial regressions (P0/P1): S3-backed serve post-re
   }
 });
 
-test("Slice D1b Stage 2 backend & concurrency regressions (@quinn P0-1, P0-2, P1-1..P1-4, @sloane P1-2, @avery P2)", async () => {
+test("BYO storage concurrency regressions: S3 CAS conflict recovery, pagination with skipped events, env-first credentials, and doctor binary checks", async () => {
   const ctx = makeTempEnv();
   try {
     // 1. P0-1 & P0-2: serve --storage s3://... emits 0 unhandledRejections on 422, never split-brains local state on 412,
@@ -1737,9 +1739,10 @@ test("Slice D1b Stage 2 backend & concurrency regressions (@quinn P0-1, P0-2, P1
     const srv = createDriveSyncServer({
       host: "127.0.0.1",
       port: 0,
-      dataDir: path.join(ctx.root, "quinn-p0-srv"),
-      storage: "s3://quinn-bucket/srv",
+      dataDir: path.join(ctx.root, "cas-p0-srv"),
+      storage: "s3://cas-bucket/srv",
       storageEndpoint: "https://s3.mock.example.com",
+      allowUnauthenticatedLoopback: true,
       fetchImpl: mockS3.fetchImpl,
       env: s3Env,
     });
@@ -1871,7 +1874,7 @@ test("Slice D1b Stage 2 backend & concurrency regressions (@quinn P0-1, P0-2, P1
     assert.equal(pgSync.pulledCount, 1);
     assert.equal(readDriveFile({ drive: "pg-drv", path: "docs/page2.md", homeDir: pgH, configRoot: pgC }).content, "page-2-survived!\n");
 
-    // Quinn Addendum #1: Second sync MUST NOT re-download any of the 500 skipped .env events (persisted in seenRemoteRevs)!
+    // Second sync MUST NOT re-download any of the 500 skipped .env events (persisted in seenRemoteRevs)!
     let secondSyncEventCopyCount = 0;
     const countingRcloneExec = (bin, args, o, cb) => {
       if (args[0] === "copyto" && args.some((a) => String(a).includes("/events/"))) {
@@ -2071,7 +2074,7 @@ test("Slice D1b Stage 2 backend & concurrency regressions (@quinn P0-1, P0-2, P1
       ["25:docs/deleted-while-offline.md:deleted=true", "30:docs/alive.md:deleted=false"],
     );
 
-    // 6b. Quinn Addendum #2: CAS event-log pullChanges keeps hasMore: true when an older event returns 404/null before head.seq!
+    // 6b. CAS event-log pullChanges keeps hasMore: true when an older event returns 404/null before head.seq!
     const prunedSha = sha256Hex(Buffer.from("still-here"));
     const prunedHead = {
       schemaVersion: 1,
@@ -2127,7 +2130,7 @@ test("Slice D1b Stage 2 backend & concurrency regressions (@quinn P0-1, P0-2, P1
     assert.deepEqual(prunedPage2.changes.map((c) => c.seq), [3]);
     assert.equal(prunedPage2.hasMore, false);
 
-    // 7. Sloane P1-2: Env-first precedence overrides stale remoteAuth across S3 & WebDAV + AWS_ENDPOINT_URL_S3 & HIVRA_DRIVE_WEBDAV_USERNAME aliases!
+    // 7. Env-first precedence overrides stale remoteAuth across S3 & WebDAV + AWS_ENDPOINT_URL_S3 & HIVRA_DRIVE_WEBDAV_USERNAME aliases!
     const s3Cfg = resolveS3ProviderConfig({
       provider: "s3",
       bucket: "env-first",
@@ -2154,7 +2157,7 @@ test("Slice D1b Stage 2 backend & concurrency regressions (@quinn P0-1, P0-2, P1
     await davAliasStore.getObject("head.json");
     assert.equal(seenDavAuth, `Basic ${Buffer.from("newuser:newpassword").toString("base64")}`);
 
-    // 8. Avery P2-2 & P2-3: initDrive --no-e2ee suppresses e2eeWarning; doctorDrive surfaces conditional rclone/sftp binary availability!
+    // 8. initDrive --no-e2ee suppresses e2eeWarning; doctorDrive surfaces conditional rclone/sftp binary availability!
     const noE2eeH = path.join(ctx.root, "avery-p2");
     const noE2eeC = path.join(noE2eeH, ".config", "hivra", "drives");
     const initNoWarn = initDrive({ name: "no-e2ee-s3", remote: "s3://bucket/p", noE2ee: true, homeDir: noE2eeH, configRoot: noE2eeC });
@@ -2177,7 +2180,7 @@ function makeD10TmpDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
-test("Slice D10: Canonical 23-agent registry has exact 4-format breakdown, aliases, and <=35-line skill", () => {
+test("Agent registry: canonical 23-agent registry has exact 4-format breakdown, aliases, and <=35-line skill", () => {
   const defs = getCanonicalAgentDefinitions({ homeDir: "/tmp/test-home", platform: "linux", env: {} });
   assert.equal(defs.length, 23);
   assert.equal(CANONICAL_AGENT_IDS.length, 23);
@@ -2364,7 +2367,7 @@ test("Slice D10: Canonical 23-agent registry has exact 4-format breakdown, alias
   assert.equal(validateTomlText('[mcp_servers.null]\ncommand = "a\0b"\n').valid, false);
 });
 
-test("Slice D10: 6-agent isolated $HOME fixture + cross-folder /tmp/unrelated-app-repo MCP discovery + idempotent re-run + clean unlink", () => {
+test("Agent linking: 6-agent isolated $HOME fixture + cross-folder /tmp/unrelated-app-repo MCP discovery + idempotent re-run + clean unlink", () => {
   const homeDir = makeD10TmpDir("hivra-drive-6agent-home-");
   const unrelatedRepo = makeD10TmpDir("unrelated-app-repo-");
   fs.writeFileSync(path.join(unrelatedRepo, "package.json"), JSON.stringify({ name: "unrelated-app" }), "utf8");
@@ -2612,7 +2615,7 @@ test("Slice D10: 6-agent isolated $HOME fixture + cross-folder /tmp/unrelated-ap
   }
 });
 
-test("Slice D10: Standalone init interactive TTY prompt, --dry-run zero writes, and >3 drives instructions cap + sanitization", async () => {
+test("Standalone init: interactive TTY prompt, --dry-run zero writes, and >3 drives instructions cap + sanitization", async () => {
   const homeDir = makeD10TmpDir("hivra-drive-tty-home-");
   try {
     fs.mkdirSync(path.join(homeDir, ".claude"), { recursive: true });
@@ -2656,7 +2659,7 @@ test("Slice D10: Standalone init interactive TTY prompt, --dry-run zero writes, 
     assert.match(instructions, /\(\+\d+ more; call hivra_drive_list\)/);
     assert.equal(instructions.includes("\n"), false);
 
-    // Stage 1 Pass 1 regressions: BiDi/Unicode control stripping + length cap, corrupt-config unlink preserves SKILL.md,
+    // Input hardening regressions: BiDi/Unicode control stripping + length cap, corrupt-config unlink preserves SKILL.md,
     // single-agent aider unlink preserves universal skill, and unreadable EISDIR config does not abort target: "all".
     const sanitized = sanitizeInlineDriveText(`safe\u202e\u2028text_${"a".repeat(220)}`);
     assert.equal(/[\u2028\u202e]/.test(sanitized), false);
@@ -2683,7 +2686,7 @@ test("Slice D10: Standalone init interactive TTY prompt, --dry-run zero writes, 
   }
 });
 
-test("Slice D10 Stage 2 (@theo P1-1, P1-2 & P2): TOML line-boundary marker safety, quoted legacy headers, atomic 0o600 writes + symlink preservation + unique backups, and P2 hardening", () => {
+test("Agent registry hardening: TOML line-boundary marker safety, quoted legacy headers, atomic 0o600 writes + symlink preservation + unique backups", () => {
   const homeDir = makeD10TmpDir("hivra-drive-stage2-theo-");
   try {
     // P1-1a: Substring `# hivra-drive-mcp-start` inside a string value must NOT corrupt config.toml
@@ -2955,7 +2958,7 @@ test("Slice D10 Stage 2 (@theo P1-1, P1-2 & P2): TOML line-boundary marker safet
   }
 });
 
-test("Wave 1A CLI UX regressions (#1652): standalone --version, -v, --help prefix, and sandbox new hint", async () => {
+test("CLI UX regressions: standalone --version, -v, --help prefix, and sandbox new hint", async () => {
   const chunks = [];
   const stdout = { write: (s) => chunks.push(String(s)) };
   const stderr = { write: () => {} };

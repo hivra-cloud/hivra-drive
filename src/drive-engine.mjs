@@ -108,7 +108,7 @@ function buildScaffoldAgentsMd(slug) {
     "",
     "## Safety Rules",
     "- Secret files (`.env`, private keys, `.ssh/`, `.aws/`, `.git/config`, credentials) stay local-only and are never uploaded.",
-    "- Never rely on manual conflicted copies. Concurrent edits merge automatically by file type; check `hivra drive status --json` or `hivra drive conflicts --json` if an overlapping edit is logged.",
+    "- Never rely on manual conflicted copies. Concurrent edits merge automatically by file type; check `hivra-drive status --json` or `hivra-drive conflicts --json` if an overlapping edit is logged.",
     "",
   ].join("\n");
 }
@@ -120,9 +120,9 @@ function buildScaffoldClaudeMd(slug) {
     "Read `AGENTS.md` and `instructions/` first for shared cross-agent rules, `memory/` for prior decisions, and `docs/` for active project specs and trackers.",
     "",
     "Useful commands:",
-    "- `hivra drive status --json`",
-    "- `hivra drive conflicts --json`",
-    "- `hivra drive sync --json`",
+    "- `hivra-drive status --json`",
+    "- `hivra-drive conflicts --json`",
+    "- `hivra-drive sync --json`",
     "",
   ].join("\n");
 }
@@ -239,6 +239,7 @@ function commitRevisionLocked({
   mergeAgainstEmptyBase = false,
   excludeCollisionPath = null,
   actor = {},
+  candidateSide = "ours",
   deleted = false,
   remoteDeleteSynced = false,
   explicitMergeStrategy = null,
@@ -374,20 +375,37 @@ function commitRevisionLocked({
       // with ZERO conflict markers in the live canonical file!
       const competingBlob = writeBlob(configRoot, state.driveId, theirsBuf);
       const loserRev = currentHeadRev;
+      const isRemoteCandidate = candidateSide === "theirs";
       conflictId = makeId("cnf");
-      const conflictRecord = {
-        id: conflictId,
-        path: canonical,
-        status: "unresolved",
-        baseRev: baseRev || null,
-        winnerSide: "ours",
-        oursActor: normActor,
-        theirsRev: loserRev,
-        theirsSha256: competingBlob.sha256,
-        theirsActor: headRevRec?.actor || null,
-        mergeStrategy,
-        createdAt: new Date().toISOString(),
-      };
+      const conflictRecord = isRemoteCandidate
+        ? {
+            id: conflictId,
+            path: canonical,
+            status: "unresolved",
+            baseRev: baseRev || null,
+            winnerSide: "theirs",
+            oursRev: loserRev,
+            oursSha256: competingBlob.sha256,
+            oursActor: headRevRec?.actor || null,
+            theirsRev: null,
+            theirsSha256: null,
+            theirsActor: normActor,
+            mergeStrategy,
+            createdAt: new Date().toISOString(),
+          }
+        : {
+            id: conflictId,
+            path: canonical,
+            status: "unresolved",
+            baseRev: baseRev || null,
+            winnerSide: "ours",
+            oursActor: normActor,
+            theirsRev: loserRev,
+            theirsSha256: competingBlob.sha256,
+            theirsActor: headRevRec?.actor || null,
+            mergeStrategy,
+            createdAt: new Date().toISOString(),
+          };
       state.conflicts.push(conflictRecord);
       if (realRoot) {
         syncConflictsJsonl(realRoot, state.conflicts);
@@ -454,6 +472,13 @@ function commitRevisionLocked({
     if (cnf) {
       cnf.winnerRev = rev;
       cnf.winnerSha256 = sha256;
+      if (cnf.winnerSide === "theirs") {
+        cnf.theirsRev = rev;
+        cnf.theirsSha256 = sha256;
+      } else {
+        cnf.oursRev = rev;
+        cnf.oursSha256 = sha256;
+      }
       if (realRoot) syncConflictsJsonl(realRoot, state.conflicts);
     }
   }
@@ -2015,9 +2040,11 @@ export function manageDriveConflicts({
       const mode = String(keep || "ours").trim().toLowerCase();
       let chosenBuf;
       if (mode === "ours") {
-        chosenBuf = readBlob(cfgRoot, state.driveId, cnf.winnerSha256);
+        const oursSha = cnf.winnerSide === "theirs" ? cnf.oursSha256 : cnf.winnerSha256;
+        chosenBuf = readBlob(cfgRoot, state.driveId, oursSha);
       } else if (mode === "theirs") {
-        chosenBuf = readBlob(cfgRoot, state.driveId, cnf.theirsSha256);
+        const theirsSha = cnf.winnerSide === "theirs" ? cnf.winnerSha256 : cnf.theirsSha256;
+        chosenBuf = readBlob(cfgRoot, state.driveId, theirsSha);
       } else if (mode === "custom") {
         if (customContent === null || customContent === undefined) {
           throw new DriveError({
@@ -2095,7 +2122,7 @@ export function manageDriveConflicts({
         realRoot,
         relPath: cnf.path,
         buffer: chosenBuf,
-        extraParentRevs: [cnf.theirsRev],
+        extraParentRevs: [cnf.winnerSide === "theirs" ? cnf.oursRev : cnf.theirsRev].filter(Boolean),
         actor: { kind: "human", agent: actorAgent },
         isSandboxToken,
         allowInstructionWrites,
@@ -2243,7 +2270,7 @@ export async function getDriveStatus({
     return {
       empty: true,
       drives: [],
-      message: "No Hivra Drives configured yet. Run `hivra drive init my-workspace` to start.",
+      message: "No Hivra Drives configured yet. Run `hivra-drive init my-workspace` to start.",
     };
   }
 
@@ -2305,6 +2332,7 @@ export async function syncDrive({
   authToken = null,
   timeoutMs = null,
   fetchImpl = globalThis.fetch,
+  lookupImpl = undefined,
   execFileImpl = undefined,
   configRoot,
   homeDir = os.homedir(),
@@ -2313,11 +2341,19 @@ export async function syncDrive({
 } = {}) {
   const cfgRoot = resolveDrivesConfigRoot({ configRoot, homeDir, env });
   const rec = resolveDriveRecord(cfgRoot, drive, { cwd });
+  const diskActorName =
+    typeof env?.HIVRA_AGENT_NAME === "string" && env.HIVRA_AGENT_NAME.trim()
+      ? env.HIVRA_AGENT_NAME.trim().slice(0, 64)
+      : "fs-watch";
 
   // Step 1: Local disk reconciliation.
   const localSnap = withDriveLock(cfgRoot, rec.driveId, () => {
     const state = loadDriveState(cfgRoot, rec.driveId);
-    const reconcile = reconcileDriveDiskLocked({ configRoot: cfgRoot, state });
+    const reconcile = reconcileDriveDiskLocked({
+      configRoot: cfgRoot,
+      state,
+      actor: { kind: diskActorName === "fs-watch" ? "human" : "agent", agent: diskActorName },
+    });
     saveDriveState(cfgRoot, state);
     return {
       state: structuredClone(state),
@@ -2350,6 +2386,7 @@ export async function syncDrive({
     allowInsecureHttp: Boolean(remoteAuth?.allowInsecureHttp),
     timeoutMs,
     fetchImpl,
+    lookupImpl,
     execFileImpl,
     homeDir,
     env,
@@ -2827,6 +2864,7 @@ export async function syncDrive({
           baseBuffer: pulledBaseBuffer,
           mergeAgainstEmptyBase,
           actor: ch.actor || { kind: "agent", agent: "remote" },
+          candidateSide: "theirs",
           materialize: true,
         });
         if (pullCommitRes?.merged) autoMergedCount += 1;
@@ -3118,6 +3156,7 @@ export async function syncDrive({
             buffer: mergedPlainBuf,
             baseRev: entry.rev,
             actor: { kind: "agent", agent: "remote-merge" },
+            candidateSide: "theirs",
             explicitMergeStrategy: commitBody?.mergeStrategy || null,
             materialize: true,
           });
@@ -3436,13 +3475,20 @@ export function doctorDrive({ drive = null, configRoot, homeDir = os.homedir(), 
 }
 
 /**
- * Lightweight zero-kext POSIX directory watcher with 150ms debounce,
- * echo suppression, and periodic reconciliation scan.
+ * Zero-kext POSIX directory watcher with 150ms debounce, echo suppression,
+ * periodic reconciliation, and debounced remote `syncDrive()` with exponential backoff.
  */
 export function startDriveWatcher({
   drive = null,
   debounceMs = DEFAULT_DEBOUNCE_MS,
   reconcileIntervalMs = 10_000,
+  remoteSync = true,
+  remoteSyncDebounceMs = 1_500,
+  remotePollIntervalMs = 15_000,
+  maxBackoffMs = 300_000,
+  fetchImpl = globalThis.fetch,
+  lookupImpl = undefined,
+  execFileImpl = undefined,
   onSync = null,
   onError = null,
   configRoot,
@@ -3454,20 +3500,117 @@ export function startDriveWatcher({
   const rec = resolveDriveRecord(cfgRoot, drive, { cwd });
   const state = loadDriveState(cfgRoot, rec.driveId);
   const realRoot = resolveCanonicalDriveRoot(state.mountPath);
+  const diskActorName =
+    typeof env?.HIVRA_AGENT_NAME === "string" && env.HIVRA_AGENT_NAME.trim()
+      ? env.HIVRA_AGENT_NAME.trim().slice(0, 64)
+      : "fs-watch";
 
   let timer = null;
+  let remoteTimer = null;
+  let remoteSyncInFlight = false;
+  let remoteSyncPending = false;
+  let consecutiveFailures = 0;
+  let nextAllowedRemoteSyncMs = 0;
   let closed = false;
+
+  const shouldRemoteSyncNow = () => {
+    if (!remoteSync || closed) return false;
+    try {
+      const st = loadDriveState(cfgRoot, rec.driveId);
+      return Boolean(st.remote && st.remote !== "local");
+    } catch {
+      return false;
+    }
+  };
+
+  const runRemoteSync = async ({ force = false } = {}) => {
+    if (closed || !shouldRemoteSyncNow()) return null;
+    if (remoteSyncInFlight) {
+      remoteSyncPending = true;
+      return null;
+    }
+    const now = Date.now();
+    if (!force && now < nextAllowedRemoteSyncMs) {
+      scheduleRemoteSync(nextAllowedRemoteSyncMs - now);
+      return null;
+    }
+    if (force && remoteTimer) {
+      clearTimeout(remoteTimer);
+      remoteTimer = null;
+    }
+    remoteSyncInFlight = true;
+    remoteSyncPending = false;
+    try {
+      const syncRes = await syncDrive({
+        drive: rec.driveId,
+        fetchImpl,
+        lookupImpl,
+        execFileImpl,
+        configRoot: cfgRoot,
+        homeDir,
+        env,
+        cwd,
+      });
+      consecutiveFailures = 0;
+      nextAllowedRemoteSyncMs = 0;
+      if (remoteTimer) {
+        clearTimeout(remoteTimer);
+        remoteTimer = null;
+      }
+      if (!closed && typeof onSync === "function") {
+        onSync({ kind: "remote_sync", ...syncRes });
+      }
+      return syncRes;
+    } catch (err) {
+      consecutiveFailures += 1;
+      const baseDelay = Math.max(250, Math.min(remoteSyncDebounceMs, 5_000));
+      const backoffMs = Math.min(maxBackoffMs, baseDelay * Math.pow(2, consecutiveFailures - 1));
+      nextAllowedRemoteSyncMs = Date.now() + backoffMs;
+      if (!closed && typeof onError === "function") onError(err);
+      if (!closed) {
+        scheduleRemoteSync(backoffMs);
+      }
+      return null;
+    } finally {
+      remoteSyncInFlight = false;
+      if (remoteSyncPending && !closed) {
+        remoteSyncPending = false;
+        scheduleRemoteSync(Math.max(50, remoteSyncDebounceMs));
+      }
+    }
+  };
+
+  const scheduleRemoteSync = (delayMs = remoteSyncDebounceMs) => {
+    if (closed || !remoteSync) return;
+    if (remoteTimer) clearTimeout(remoteTimer);
+    remoteTimer = setTimeout(() => {
+      remoteTimer = null;
+      void runRemoteSync();
+    }, Math.max(25, delayMs));
+    remoteTimer.unref?.();
+  };
 
   const runReconcile = () => {
     if (closed) return;
     try {
       const res = withDriveLock(cfgRoot, rec.driveId, () => {
         const st = loadDriveState(cfgRoot, rec.driveId);
-        const recRes = reconcileDriveDiskLocked({ configRoot: cfgRoot, state: st });
+        const recRes = reconcileDriveDiskLocked({
+          configRoot: cfgRoot,
+          state: st,
+          actor: { kind: diskActorName === "fs-watch" ? "human" : "agent", agent: diskActorName },
+        });
         saveDriveState(cfgRoot, st);
         return recRes;
       });
       if (typeof onSync === "function") onSync(res);
+      if (
+        remoteSync &&
+        shouldRemoteSyncNow() &&
+        ((res?.committed?.length || 0) > 0 || (res?.deleted?.length || 0) > 0)
+      ) {
+        scheduleRemoteSync(remoteSyncDebounceMs);
+      }
     } catch (err) {
       if (typeof onError === "function") onError(err);
     }
@@ -3494,15 +3637,32 @@ export function startDriveWatcher({
   const interval = setInterval(runReconcile, Math.max(1000, reconcileIntervalMs));
   interval.unref?.();
 
+  let remotePollInterval = null;
+  if (remoteSync) {
+    remotePollInterval = setInterval(() => {
+      void runRemoteSync();
+    }, Math.max(1000, remotePollIntervalMs));
+    remotePollInterval.unref?.();
+  }
+
   return {
     driveId: rec.driveId,
     slug: rec.slug,
     mountPath: realRoot,
+    remoteSync: Boolean(remoteSync),
     trigger: runReconcile,
+    triggerRemoteSync: () => runRemoteSync({ force: true }),
+    getBackoffState: () => ({
+      consecutiveFailures,
+      nextAllowedRemoteSyncMs,
+      remoteSyncInFlight,
+    }),
     close() {
       closed = true;
       if (timer) clearTimeout(timer);
+      if (remoteTimer) clearTimeout(remoteTimer);
       clearInterval(interval);
+      if (remotePollInterval) clearInterval(remotePollInterval);
       try {
         watcher?.close();
       } catch {}

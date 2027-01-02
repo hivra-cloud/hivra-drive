@@ -1,7 +1,5 @@
 /**
- * Canonical 11 Hivra Drive MCP Tools + Standalone Stdio JSON-RPC Server.
- *
- * Shared verbatim between standalone `hivra-drive mcp` and `services/hivra-cli/src/mcp-server.mjs`.
+ * Canonical 14 Hivra Drive MCP Tools + Standalone Stdio JSON-RPC Server.
  */
 
 import readline from "node:readline";
@@ -22,6 +20,7 @@ import {
   writeDriveFile,
 } from "./drive-engine.mjs";
 import { toDriveError } from "./errors.mjs";
+import { claimDrivePath, listDriveLeases, releaseDrivePath } from "./leases.mjs";
 
 const PROTOCOL_VERSION = "2024-11-05";
 
@@ -70,6 +69,7 @@ export const HIVRA_DRIVE_MCP_TOOLS = Object.freeze([
         rows: { type: "array", description: "Array of row objects, arrays, or JSONL strings for append_row or csv_upsert." },
         baseRev: { type: "string", description: "Optional base revision ID for CAS 3-way auto-merge." },
         actorAgent: { type: "string", description: "Actor attribution (e.g. claude-code, codex, cursor)." },
+        actor: { type: "string", description: "Alias for actorAgent." },
       },
       required: ["path"],
       additionalProperties: false,
@@ -77,13 +77,13 @@ export const HIVRA_DRIVE_MCP_TOOLS = Object.freeze([
   },
   {
     name: "hivra_drive_search",
-    description: "Run ReDoS-bounded keyword, regex, or glob search across any mounted Hivra Drive from any working directory (excludes .hivra-drive/** and local secret files by default).",
+    description: "Run tokenized BM25 + frontmatter search (default), exact substring, ReDoS-bounded regex, or glob search across any mounted Hivra Drive from any working directory (excludes .hivra-drive/** and local secret files by default).",
     inputSchema: {
       type: "object",
       properties: {
         drive: { type: "string", description: "Drive slug or ID." },
-        query: { type: "string", description: "Keyword, regex, or glob pattern to search for." },
-        mode: { type: "string", enum: ["keyword", "regex", "glob"], description: "Search mode (default keyword)." },
+        query: { type: "string", description: "Keyword, exact string, regex, or glob pattern to search for." },
+        mode: { type: "string", enum: ["keyword", "exact", "regex", "glob"], description: "Search mode (default keyword BM25)." },
         glob: { type: "string", description: "Optional file glob filter." },
         maxResults: { type: "number", description: "Maximum number of matches to return (1-200)." },
       },
@@ -199,6 +199,53 @@ export const HIVRA_DRIVE_MCP_TOOLS = Object.freeze([
       additionalProperties: false,
     },
   },
+  {
+    name: "hivra_drive_claim",
+    description: "Acquire or renew an advisory TTL lease on a drive file or folder in .hivra-drive/leases.jsonl so concurrent coding agents do not overlap active edits.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        drive: { type: "string", description: "Drive slug or ID." },
+        path: { type: "string", description: "Relative POSIX file or folder path to claim." },
+        actor: { type: "string", description: "Actor name (defaults to MCP clientInfo.name or HIVRA_AGENT_NAME)." },
+        actorAgent: { type: "string", description: "Alias for actor." },
+        ttlSeconds: { type: "number", description: "Lease duration in seconds (10..86400, default 300)." },
+        note: { type: "string", description: "Optional short handoff note." },
+        force: { type: "boolean", description: "Override an existing active lease held by another actor." },
+      },
+      required: ["path"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "hivra_drive_release",
+    description: "Release an active advisory lease by relative path or leaseId.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        drive: { type: "string", description: "Drive slug or ID." },
+        path: { type: "string", description: "Relative POSIX path to release." },
+        leaseId: { type: "string", description: "Optional lease ID (lse_...) to release." },
+        actor: { type: "string", description: "Actor name releasing the lease." },
+        actorAgent: { type: "string", description: "Alias for actor." },
+        force: { type: "boolean", description: "Force-release a lease held by another actor." },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "hivra_drive_leases",
+    description: "List active advisory TTL leases from .hivra-drive/leases.jsonl.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        drive: { type: "string", description: "Drive slug or ID." },
+        path: { type: "string", description: "Optional relative path prefix filter." },
+        includeExpired: { type: "boolean", description: "Include expired leases (default false)." },
+      },
+      additionalProperties: false,
+    },
+  },
 ]);
 
 export const HIVRA_DRIVE_MCP_TOOL_NAMES = new Set(HIVRA_DRIVE_MCP_TOOLS.map((t) => t.name));
@@ -208,7 +255,25 @@ export const HIVRA_DRIVE_READ_ONLY_TOOLS = new Set([
   "hivra_drive_read",
   "hivra_drive_search",
   "hivra_drive_history",
+  "hivra_drive_leases",
 ]);
+
+function resolveMcpActor(args = {}, ctx = {}) {
+  const envObj = ctx?.env || process.env;
+  // When a host/sandbox pins ctx.actorAgent or runs under isSandboxToken, never let
+  // untrusted tool arguments spoof another actor's identity.
+  const pinnedActor = typeof ctx?.actorAgent === "string" && ctx.actorAgent.trim() ? ctx.actorAgent : null;
+  const candidates =
+    ctx?.isSandboxToken || pinnedActor
+      ? [pinnedActor, ctx?.clientInfoName, envObj?.HIVRA_AGENT_NAME]
+      : [args?.actorAgent, args?.actor, ctx?.clientInfoName, envObj?.HIVRA_AGENT_NAME];
+  for (const cand of candidates) {
+    if (typeof cand === "string" && cand.trim()) {
+      return cand.trim().replace(/[\r\n\t]+/g, " ").slice(0, 64);
+    }
+  }
+  return "mcp-agent";
+}
 
 function formatToolResult(payload, isError = false) {
   return {
@@ -261,7 +326,7 @@ export async function callDriveMcpTool(name, args = {}, ctx = {}) {
             rowKey: args?.rowKey || "id",
             rows: args?.rows ?? null,
             baseRev: args?.baseRev ?? null,
-            actorAgent: args?.actorAgent || ctx.actorAgent || "mcp-agent",
+            actorAgent: resolveMcpActor(args, ctx),
             isSandboxToken: Boolean(ctx.isSandboxToken),
             allowInstructionWrites: Boolean(ctx.allowInstructionWrites),
             ...opts,
@@ -299,7 +364,7 @@ export async function callDriveMcpTool(name, args = {}, ctx = {}) {
             path: args?.path,
             rev: args?.rev ?? null,
             fromTrash: Boolean(args?.fromTrash),
-            actorAgent: ctx.actorAgent || "mcp-agent",
+            actorAgent: resolveMcpActor(args, ctx),
             isSandboxToken: Boolean(ctx.isSandboxToken),
             allowInstructionWrites: Boolean(ctx.allowInstructionWrites),
             ...opts,
@@ -315,7 +380,7 @@ export async function callDriveMcpTool(name, args = {}, ctx = {}) {
             keep: args?.keep ?? null,
             customContent: args?.customContent ?? null,
             allowFilePath: false,
-            actorAgent: ctx.actorAgent || "mcp-agent",
+            actorAgent: resolveMcpActor(args, ctx),
             isSandboxToken: Boolean(ctx.isSandboxToken),
             allowInstructionWrites: Boolean(ctx.allowInstructionWrites),
             ...opts,
@@ -350,7 +415,7 @@ export async function callDriveMcpTool(name, args = {}, ctx = {}) {
             fromPath: args?.fromPath,
             toPath: args?.toPath,
             baseRev: args?.baseRev ?? null,
-            actorAgent: ctx.actorAgent || "mcp-agent",
+            actorAgent: resolveMcpActor(args, ctx),
             isSandboxToken: Boolean(ctx.isSandboxToken),
             allowInstructionWrites: Boolean(ctx.allowInstructionWrites),
             ...opts,
@@ -362,9 +427,9 @@ export async function callDriveMcpTool(name, args = {}, ctx = {}) {
           deleteDriveFiles({
             drive: args?.drive ?? null,
             paths: args?.paths,
-            // D1-6: MCP agents cannot self-confirm bulk deletes; require human `hivra drive confirm-deletes`.
+            // MCP agents cannot self-confirm bulk deletes; require human `hivra-drive confirm-deletes`.
             confirmBulkDelete: false,
-            actorAgent: ctx.actorAgent || "mcp-agent",
+            actorAgent: resolveMcpActor(args, ctx),
             isSandboxToken: Boolean(ctx.isSandboxToken),
             allowInstructionWrites: Boolean(ctx.allowInstructionWrites),
             ...opts,
@@ -387,6 +452,45 @@ export async function callDriveMcpTool(name, args = {}, ctx = {}) {
           }),
         );
 
+      case "hivra_drive_claim":
+        return formatToolResult(
+          claimDrivePath({
+            drive: args?.drive ?? null,
+            path: args?.path,
+            actor: resolveMcpActor(args, ctx),
+            ttlSeconds: args?.ttlSeconds,
+            note: args?.note ?? null,
+            force: Boolean(args?.force),
+            isSandboxToken: Boolean(ctx.isSandboxToken),
+            allowInstructionWrites: Boolean(ctx.allowInstructionWrites),
+            ...opts,
+          }),
+        );
+
+      case "hivra_drive_release":
+        return formatToolResult(
+          releaseDrivePath({
+            drive: args?.drive ?? null,
+            path: args?.path ?? null,
+            leaseId: args?.leaseId ?? null,
+            actor: resolveMcpActor(args, ctx),
+            force: Boolean(args?.force),
+            isSandboxToken: Boolean(ctx.isSandboxToken),
+            allowInstructionWrites: Boolean(ctx.allowInstructionWrites),
+            ...opts,
+          }),
+        );
+
+      case "hivra_drive_leases":
+        return formatToolResult(
+          listDriveLeases({
+            drive: args?.drive ?? null,
+            path: args?.path ?? null,
+            includeExpired: Boolean(args?.includeExpired),
+            ...opts,
+          }),
+        );
+
       default:
         return formatToolResult({ ok: false, code: "unknown_tool", error: `Unknown Hivra Drive tool: ${name}` }, true);
     }
@@ -401,7 +505,7 @@ const MAX_INLINE_DRIVES = 3;
 export function buildDriveMcpInstructions({ configRoot, homeDir, env = process.env } = {}) {
   const drives = listMountedDrivesReadOnly({ configRoot, homeDir, env });
   if (drives.length === 0) {
-    return "No Hivra Drive mounted yet; user can run `hivra-drive init` (or `hivra drive init`).";
+    return "No Hivra Drive mounted yet; user can run `hivra-drive init`.";
   }
   const shown = drives.slice(0, MAX_INLINE_DRIVES).map((d) => `${d.slug} (${d.mountPath})`);
   const extra = drives.length > MAX_INLINE_DRIVES ? ` (+${drives.length - MAX_INLINE_DRIVES} more; call hivra_drive_list)` : "";
@@ -425,6 +529,14 @@ export async function handleDriveMcpMessage(msg, ctx = {}) {
     return null;
   }
   if (msg.method === "initialize") {
+    if (ctx && typeof ctx === "object" && Object.isExtensible(ctx)) {
+      const rawClientName = msg.params?.clientInfo?.name;
+      const cleaned =
+        typeof rawClientName === "string" && rawClientName.trim()
+          ? rawClientName.trim().replace(/[\r\n\t]+/g, " ").slice(0, 64)
+          : null;
+      ctx.clientInfoName = cleaned;
+    }
     const driveSummary = buildDriveMcpInstructions(ctx);
     return {
       jsonrpc: "2.0",

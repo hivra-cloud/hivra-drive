@@ -61,14 +61,68 @@ function isJsonContentType(headerVal) {
 
 function extractHostHeaderHostname(hostHeader) {
   const raw = String(hostHeader || "").trim().toLowerCase();
-  if (!raw) return "";
+  if (!raw || /\s/.test(raw) || raw.includes("@") || raw.includes("/") || raw.includes("\\")) {
+    return "";
+  }
   if (raw.startsWith("[")) {
     const close = raw.indexOf("]");
     if (close === -1) return "";
+    const rest = raw.slice(close + 1);
+    if (rest && !/^:\d{1,5}$/.test(rest)) return "";
     return raw.slice(1, close);
   }
   const colonIdx = raw.indexOf(":");
-  return colonIdx === -1 ? raw : raw.slice(0, colonIdx);
+  if (colonIdx === -1) return raw;
+  const portPart = raw.slice(colonIdx + 1);
+  if (!/^\d{1,5}$/.test(portPart)) return "";
+  return raw.slice(0, colonIdx);
+}
+
+function loadOrCreateLoopbackToken(absDataDir) {
+  return withFileLock(path.join(absDataDir, "loopback-token.lock"), () => {
+    const tokenFile = path.join(absDataDir, "loopback-token");
+    let fd;
+    try {
+      const pre = fs.lstatSync(tokenFile);
+      if (pre.isSymbolicLink() || !pre.isFile() || pre.nlink !== 1) {
+        throw new DriveError({
+          code: "unsafe_file_type",
+          status: 403,
+          exitCode: DRIVE_EXIT_CODES.AUTH_OR_FORBIDDEN,
+          message: `Refusing to read loopback token from symlink, hardlink, or non-regular file "${tokenFile}".`,
+        });
+      }
+      fd = fs.openSync(tokenFile, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+      const st = fs.fstatSync(fd);
+      if (!st.isFile() || st.nlink !== 1 || st.size > 4096) {
+        throw new DriveError({
+          code: "unsafe_file_type",
+          status: 403,
+          exitCode: DRIVE_EXIT_CODES.AUTH_OR_FORBIDDEN,
+          message: `Refusing to read invalid loopback token file "${tokenFile}".`,
+        });
+      }
+      try {
+        fs.fchmodSync(fd, 0o600);
+      } catch {}
+      const existing = fs.readFileSync(fd, "utf8").trim();
+      if (/^\S{32,512}$/.test(existing)) {
+        return { token: existing, tokenFile, generated: false };
+      }
+    } catch (err) {
+      if (err instanceof DriveError) throw err;
+      if (err?.code !== "ENOENT") throw err;
+    } finally {
+      if (fd !== undefined) {
+        try {
+          fs.closeSync(fd);
+        } catch {}
+      }
+    }
+    const token = `hvd_lb_${crypto.randomBytes(32).toString("hex")}`;
+    writeStateFileAtomic(tokenFile, `${token}\n`, { mode: 0o600 });
+    return { token, tokenFile, generated: true };
+  });
 }
 
 function isPathInsideFolder(relPath, folder) {
@@ -217,15 +271,17 @@ export function createDriveSyncServer({
   storageTimeoutMs = null,
   allowInsecureHttp = false,
   fetchImpl = globalThis.fetch,
+  lookupImpl = undefined,
   authToken = null,
   authTokenEnv = null,
   authTokenFd = null,
+  allowUnauthenticatedLoopback = false,
   maxBlobBytes = DEFAULT_MAX_BLOB_BYTES,
   rateLimitPerMinute = 120,
   env = process.env,
 } = {}) {
   const resolvedHost = String(host || DEFAULT_SERVE_HOST).trim();
-  const resolvedToken = resolveServeAuthToken({ authToken, authTokenEnv, authTokenFd, env });
+  const explicitToken = resolveServeAuthToken({ authToken, authTokenEnv, authTokenFd, env });
   const storageBackend =
     storage && String(storage).trim() && String(storage).trim() !== "local"
       ? createS3ObjectStore({
@@ -236,13 +292,14 @@ export function createDriveSyncServer({
           allowInsecureHttp,
           timeoutMs: storageTimeoutMs,
           fetchImpl,
+          lookupImpl,
           env,
         })
       : null;
 
-  // D1-5: Refuse non-loopback bind without a >= 32-char auth token!
+  // Refuse non-loopback bind without a >= 32-char auth token (always fail-closed).
   if (!isLoopbackBindHost(resolvedHost)) {
-    if (!resolvedToken || resolvedToken.length < MIN_AUTH_TOKEN_LENGTH) {
+    if (!explicitToken || explicitToken.length < MIN_AUTH_TOKEN_LENGTH) {
       throw new DriveError({
         code: "insecure_serve_configuration",
         status: 400,
@@ -251,7 +308,7 @@ export function createDriveSyncServer({
       });
     }
   }
-  if (resolvedToken && resolvedToken.length < MIN_AUTH_TOKEN_LENGTH) {
+  if (explicitToken && explicitToken.length < MIN_AUTH_TOKEN_LENGTH) {
     throw new DriveError({
       code: "weak_auth_token",
       status: 400,
@@ -260,12 +317,34 @@ export function createDriveSyncServer({
     });
   }
 
-  const adminTokenHash = resolvedToken ? sha256Hex(resolvedToken) : null;
   const absDataDir = path.resolve(dataDir);
+  if (fs.existsSync(absDataDir)) {
+    const dataDirSt = fs.lstatSync(absDataDir);
+    if (dataDirSt.isSymbolicLink() || !dataDirSt.isDirectory()) {
+      throw new DriveError({
+        code: "unsafe_file_type",
+        status: 403,
+        exitCode: DRIVE_EXIT_CODES.AUTH_OR_FORBIDDEN,
+        message: `Refusing to use symlink or non-directory dataDir "${absDataDir}".`,
+      });
+    }
+  }
   fs.mkdirSync(absDataDir, { recursive: true, mode: 0o700 });
   try {
     fs.chmodSync(absDataDir, 0o700);
   } catch {}
+
+  let resolvedToken = explicitToken;
+  let loopbackTokenFile = null;
+  let loopbackTokenGenerated = false;
+  if (!resolvedToken && isLoopbackBindHost(resolvedHost) && !allowUnauthenticatedLoopback) {
+    const lb = loadOrCreateLoopbackToken(absDataDir);
+    resolvedToken = lb.token;
+    loopbackTokenFile = lb.tokenFile;
+    loopbackTokenGenerated = lb.generated;
+  }
+
+  const adminTokenHash = resolvedToken ? sha256Hex(resolvedToken) : null;
 
   const ipLimiter = createSlidingWindowLimiter({ maxRequests: rateLimitPerMinute, windowMs: 60_000 });
   const authFailLimiter = createSlidingWindowLimiter({ maxRequests: 30, windowMs: 5 * 60_000 });
@@ -534,13 +613,14 @@ export function createDriveSyncServer({
       });
       return;
     }
-    if (loopbackMode && req.headers.host) {
-      const hostName = extractHostHeaderHostname(req.headers.host);
-      if (!isLoopbackBindHost(hostName)) {
+    if (loopbackMode) {
+      const rawHostHeader = typeof req.headers.host === "string" ? req.headers.host.trim() : "";
+      const hostName = extractHostHeaderHostname(rawHostHeader);
+      if (!rawHostHeader || !isLoopbackBindHost(hostName)) {
         sendJson(res, 403, {
           ok: false,
           code: "invalid_host",
-          error: "Host header must be a loopback address.",
+          error: "Host header is required and must be a loopback address.",
         });
         return;
       }
@@ -632,25 +712,26 @@ export function createDriveSyncServer({
     }
 
     try {
-      // GET /v1/drives/:slug/changes?cursor=0
+      // GET /v1/drives/:slug/changes?cursor=0 (strictly read-only; never creates drives on disk/S3)
       if (method === "GET" && rest === "changes") {
         const cursor = Math.max(0, Number(url.searchParams.get("cursor") || 0) || 0);
         const limit = Math.max(1, Math.min(1000, Number(url.searchParams.get("limit") || 500) || 500));
         const st = await withSlugStorageOp(slug, async () => {
           if (!storageBackend) {
-            return ensureServerDrive(slug);
+            return loadServerDriveReadOnly(slug);
           }
           const hydrated = await hydrateDriveStateFromStorage(slug);
-          if (hydrated) {
-            return loadServerDrive(slug);
-          }
-          const initial = loadServerDrive(slug);
-          const created = await persistDriveStateToStorage(slug, initial, { createOnly: true });
-          if (created.preconditionFailed) {
-            return loadServerDrive(slug);
-          }
-          return initial;
+          if (!hydrated) return null;
+          return loadServerDriveReadOnly(slug);
         });
+        if (!st) {
+          sendJson(res, 404, {
+            ok: false,
+            code: "drive_not_found",
+            error: `Drive "${slug}" does not exist on this server yet.`,
+          });
+          return;
+        }
         const filtered = (st.changes || [])
           .filter((c) => c.seq > cursor)
           .filter((c) => isPathInsideFolder(c.path, auth.folder))
@@ -662,6 +743,71 @@ export function createDriveSyncServer({
           encryption: st.encryption || "standard",
           changes: filtered,
           nextCursor: filtered.length > 0 ? filtered[filtered.length - 1].seq : st.seq,
+        });
+        return;
+      }
+
+      // POST /v1/drives/:slug/init (explicit authenticated admin drive initialization for E2EE driveId pinning)
+      if (method === "POST" && rest === "init") {
+        if (auth.kind !== "admin" || auth.folder) {
+          sendJson(res, 403, {
+            ok: false,
+            code: "insufficient_scope",
+            error: "Only admin auth can initialize a new drive.",
+          });
+          return;
+        }
+        if (!isJsonContentType(req.headers["content-type"])) {
+          sendJson(res, 415, {
+            ok: false,
+            code: "unsupported_media_type",
+            error: "Content-Type must be application/json.",
+          });
+          return;
+        }
+        const rawInit = await readBoundedBody(req, MAX_JSON_BODY_BYTES);
+        if (rawInit.length > 0) {
+          let parsedInit;
+          try {
+            parsedInit = JSON.parse(rawInit.toString("utf8"));
+          } catch {
+            sendJson(res, 400, { ok: false, code: "invalid_json", error: "Invalid JSON request body." });
+            return;
+          }
+          if (!parsedInit || typeof parsedInit !== "object" || Array.isArray(parsedInit)) {
+            sendJson(res, 400, { ok: false, code: "invalid_json", error: "Request body must be a JSON object." });
+            return;
+          }
+        }
+        const st = await withSlugStorageOp(slug, async () => {
+          if (!storageBackend) {
+            return ensureServerDrive(slug);
+          }
+          const hydrated = await hydrateDriveStateFromStorage(slug);
+          if (hydrated) {
+            return loadServerDrive(slug);
+          }
+          const initial = loadServerDrive(slug);
+          const created = await persistDriveStateToStorage(slug, initial, { createOnly: true });
+          if (created.preconditionFailed) {
+            const rehydrated = await hydrateDriveStateFromStorage(slug, { force: true });
+            if (!rehydrated) {
+              throw new DriveError({
+                code: "remote_unreachable",
+                status: 503,
+                message: `Failed to re-hydrate drive "${slug}" after concurrent initialization.`,
+                retryable: true,
+              });
+            }
+            return loadServerDrive(slug);
+          }
+          return initial;
+        });
+        sendJson(res, 200, {
+          ok: true,
+          driveId: st.driveId,
+          slug,
+          encryption: st.encryption || "standard",
         });
         return;
       }
@@ -1314,6 +1460,9 @@ export function createDriveSyncServer({
     dataDir: absDataDir,
     storageMode: storageBackend ? storageBackend.config.provider : "local-disk",
     authRequired: Boolean(adminTokenHash),
+    loopbackTokenFile,
+    loopbackTokenGenerated,
+    ...(loopbackTokenFile ? { authToken: resolvedToken } : {}),
     listen() {
       return new Promise((resolve, reject) => {
         server.once("error", reject);
